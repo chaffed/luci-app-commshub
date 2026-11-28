@@ -1,0 +1,17 @@
+{
+	"luci-app-commshub": {
+		"description": "Grant access to Comms Hub",
+		"read": {
+			"ubus": {
+				"luci.commshub": [ "status", "data" ]
+			},
+			"uci": [ "commshub" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.commshub": [ "check", "set_secret", "clear" ]
+			},
+			"uci": [ "commshub" ]
+		}
+	}
+}

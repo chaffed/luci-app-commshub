@@ -1,0 +1,18 @@
+{
+	"admin/services/commshub": {
+		"title": "Comms Hub",
+		"order": 60,
+		"action": { "type": "alias", "path": "admin/services/commshub/overview" },
+		"depends": { "acl": [ "luci-app-commshub" ], "uci": { "commshub": true } }
+	},
+	"admin/services/commshub/overview": {
+		"title": "Overview",
+		"order": 1,
+		"action": { "type": "view", "path": "commshub/overview" }
+	},
+	"admin/services/commshub/settings": {
+		"title": "Settings",
+		"order": 2,
+		"action": { "type": "view", "path": "commshub/settings" }
+	}
+}

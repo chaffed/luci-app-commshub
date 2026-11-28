@@ -1191,7 +1191,14 @@ EOF
 		info_mark incidents unreachable
 		return 1
 	fi
-	mv "$INFO_DIR/incidents.ok" "$INFO_DIR/incidents"
+	# A feed may list one incident twice (ODOT does, with different update
+	# times): keep the newest of each, in the feeds' order. (Not sort: busybox
+	# ignores a key's flags.)
+	awk -F'|' '{ k = $1 FS $2 FS $3
+		if (!(k in line)) order[++n] = k
+		if (!(k in line) || $4 + 0 > when[k] + 0) { when[k] = $4; line[k] = $0 } }
+		END { for (i = 1; i <= n; i++) print line[order[i]] }' "$INFO_DIR/incidents.ok" > "$INFO_DIR/incidents"
+	rm -f "${INFO_DIR:?}/incidents.ok"
 	rm -f "${INFO_DIR:?}/incidents.new"
 	if [ -n "$failed" ]; then info_mark incidents "partial:$(echo "$failed" | sed 's/ *$//; s/ /,/g')"; else info_mark incidents ok; fi
 }
@@ -1332,7 +1339,7 @@ info_json() {
 		info_state "$src"
 		printf '%s{"name":%s,"configured":%s,"last_ok":%s,"last_try":%s,"problem":%s,"items":%s}' "$sep" "$(json_str "$src")" \
 			"$(info_configured "$src" && echo true || echo false)" "$(json_num "$I_OK")" "$(json_num "$I_TRY")" "$(json_str "$I_WHY")" \
-			"$(json_num "$(grep -c . "$INFO_DIR/$src" 2>/dev/null || echo 0)")"
+			"$(json_num "$(awk 'END { print NR }' "$INFO_DIR/$src" 2>/dev/null || echo 0)")"
 		sep=,
 	done
 	printf '],"bulletins":['

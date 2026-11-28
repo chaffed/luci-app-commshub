@@ -41,7 +41,11 @@ LAYERS = {
               "IncidentTypeCategory": "RX", "ModifiedOnDateTime_dt": 1795545055290}],
     "road": [{"ObjectId": 5, "attributes_route": "OR-569", "attributes_locationName": "BELTLINE",
               "attributes_eventSubTypeName": "High-water", "attributes_comments": "High water. Prepare to slow.",
-              "attributes_odotSeverityDescript": "Estimated delay under 20 minutes", "attributes_lastUpdated": 1795878350203}],
+              "attributes_odotSeverityDescript": "Estimated delay under 20 minutes", "attributes_lastUpdated": 1795878350203},
+             # ODOT lists some incidents twice, with different update times.
+             {"ObjectId": 6, "attributes_route": "OR-569", "attributes_locationName": "BELTLINE",
+              "attributes_eventSubTypeName": "High-water", "attributes_comments": "High water. Prepare to slow.",
+              "attributes_odotSeverityDescript": "Estimated delay under 20 minutes", "attributes_lastUpdated": 1795878950000}],
 }
 
 

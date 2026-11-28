@@ -72,6 +72,7 @@ check "grep -q \"class=.box call.><strong>Extreme Wind Warning\" \$I" "an extrem
 check "grep -q \"Move to higher ground. Do not drive through water / turn around.\" \$I" "line breaks and | in a feed are cleaned"
 check "grep -q \"<strong>Tonight</strong>: Rain &lt;b&gt;likely&lt;/b&gt;, 41&#176;F\" \$I" "the forecast is shown, markup as text"
 check "grep -q \"Oakridge (Lane)</strong>: Level 3 - GO NOW: Cedar Creek\" \$I && grep -q \"Lane Events Center\" \$I && grep -q \"Prescribed burn. 44 acres\" \$I && grep -q \"OR-569 BELTLINE: High-water\" \$I" "evacuations, shelters, fires (a prescribed burn said so) and roads are listed"
+check "[ \$(grep -c \"OR-569 BELTLINE\" \$I) = 1 ] && grep -q \"|1795878950000\$\" /etc/commshub/info/incidents" "an incident a feed lists twice is shown once, with its newest time"
 check "[ \$(grep -c \"Updated \" \$I) = 3 ] && grep -q \"refresh\" \$I && [ \$(wc -c < \$I) -lt 20000 ] && ! grep -qi \"<script\" \$I" "each section says when it was updated; the page refreshes itself, stays small and has no scripts"
 check "grep -q \"http://192.168.20.1/info.html\" \$W" "the welcome page links to the news page"
 cat $I > /out/info.html; commshub bulletin add "County" "Water at the fairgrounds until 6 PM. Bring containers." >/dev/null; cat $I > /out/info-bulletin.html; cat $W > /out/index.html

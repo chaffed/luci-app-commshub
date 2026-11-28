@@ -52,7 +52,9 @@ printf 'x' >> "$M/tampered/release/kiwix-tools/$READER"
 
 python3 -m http.server "$PORT" --bind 0.0.0.0 --directory "$M" >"$OUT/http.log" 2>&1 &
 HTTP_PID=$!
-trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; docker volume rm -f commshub-test-usb >/dev/null 2>&1' EXIT
+# Keep the test's own exit status: waiting on the stopped server returns
+# 143 (its SIGTERM), which would otherwise become the script's status.
+trap 'rc=$?; kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; docker volume rm -f commshub-test-usb >/dev/null 2>&1; exit $rc' EXIT
 docker volume rm -f commshub-test-usb >/dev/null 2>&1 || true
 
 docker run --rm --platform linux/amd64 --add-host host.docker.internal:host-gateway \

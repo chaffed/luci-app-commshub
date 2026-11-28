@@ -65,6 +65,7 @@ check "! commshub status | grep -qE \"mask.icloud.com|use-application-dns.net\""
 # Connect.
 P=/var/run/commshub/www/index.html
 check "grep -q \"action=\\\"/cgi-bin/connect\\\"\" \$P && grep -q \"texting, Wi-Fi calling and email\" \$P && [ -s /var/run/commshub/www/connected.html ]" "the welcome page has the Connect button"
+check "grep -qF \"src=\\\"/art/evening.png\\\"\" \$P && ! grep -q \"day.png\" \$P" "Emergency mode: the evening picture"
 out=$(REMOTE_ADDR=192.168.20.50 commshub cgi-connect)
 check "echo \"\$out\" | grep -q \"You&#39;re connected\" && nft get element inet fw4 commshub_authorized \"{ 192.168.20.50 }\" && grep -q \"^192.168.20.50 \" /var/run/commshub/authorized" "Connect: the device is let through for 12 hours"
 check "[ \"\$(st @.connected)\" = 1 ]" "status counts connected devices"

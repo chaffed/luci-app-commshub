@@ -90,7 +90,11 @@ check "[ \"\$(st @.leases)\" = 1 ]" "status: counts only the open network'"'"'s 
 P=/var/run/commshub/www/index.html
 check "[ -s \$P ] && grep -q \"<h1>Hey Neighbor</h1>\" \$P && grep -q \"no internet on it today\" \$P" "page: written while the hub is on, in Prepared-mode words"
 check "grep -qF \"Join &#8220;Hey Neighbor&#8221;\" \$P" "page: names the network as set"
-check "! grep -qi \"<script\" \$P && ! grep -qi \"<img\" \$P && [ \$(wc -c < \$P) -lt 20000 ]" "page: no scripts or images, under 20 KB"
+check "! grep -qi \"<script\" \$P && [ \$(wc -c < \$P) -lt 20000 ]" "page: no scripts, under 20 KB"
+check "grep -qF \"<img class=\\\"hero\\\" src=\\\"/art/day.png\\\" alt=\\\"\\\"\" \$P && ! grep -q \"evening.png\" \$P && grep -qF \"src=\\\"/art/connect.png\\\"\" \$P" "page: the day picture in Prepared mode, and the Connect icon"
+check "[ \$(grep -o \"<img [^>]*>\" \$P | grep -vc \"src=\\\"/art/[a-z]*.png\\\" alt=\\\"\\\" width\") = 0 ]" "page: every picture is one of the hub'"'"'s own, decorative, with its size"
+A=/var/run/commshub/www/art
+check "[ \$(ls -l \$A/day.png \$A/evening.png \$A/news.png \$A/library.png \$A/connect.png | grep -c \"^-rw-r--r--\") = 5 ] && [ \$(cat \$A/*.png | wc -c) -lt 80000 ]" "page: the pictures are next to it, readable by the page server, under 80 KB in all"
 uci set commshub.main.welcome_operator="the Garcias <script>alert(1)</script> & \"co\""
 uci set commshub.main.welcome_note="Knock at the <b>blue</b> door; it'"'"'s open \$(id)"
 uci commit commshub

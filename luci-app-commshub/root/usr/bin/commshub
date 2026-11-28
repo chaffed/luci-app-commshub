@@ -36,7 +36,7 @@
 # shellcheck shell=dash
 
 CONFIG=commshub
-VERSION=0.7.1   # the package's PKG_VERSION
+VERSION=0.8.0   # the package's PKG_VERSION
 STATE_DIR=${COMMSHUB_STATE_DIR:-/etc/commshub}
 RUN_DIR=${COMMSHUB_RUN_DIR:-/var/run/commshub}
 ECM_DIR=${COMMSHUB_ECM_DIR:-/sys/kernel/debug/ecm}
@@ -50,6 +50,8 @@ LEASETIME=2h
 # plain-HTTP request from the open network is redirected to it, which is
 # what makes phones show their "sign in to network" sheet.
 WWW=${COMMSHUB_WWW:-$RUN_DIR/www}
+# The welcome page's pictures (pixel art of the neighborhood), copied next to the page.
+ART=${COMMSHUB_ART:-/usr/share/commshub/art}
 WEB_PORT=8480
 HUB_NAME=hub.lan
 
@@ -409,7 +411,8 @@ instances_ok() {
 library_html() {
 	local name title lang _approx
 	library_ready || return 0
-	printf '%s\n' '<h2>Read offline</h2>' '<p>A library on this hub, no internet needed:</p>' '<ul>'
+	printf '<h2>%sRead offline</h2>\n' "$(icon library)"
+	printf '%s\n' '<p>A library on this hub, no internet needed:</p>' '<ul>'
 	printf '%s\n' "$CATALOG" | while IFS='|' read -r name title lang _approx; do
 		[ -s "$(lib_dir)/$name.zim" ] || continue
 		printf '<li><a href="http://%s:%s/content/%s">%s</a> (%s)</li>\n' "$IPADDR" "$LIBRARY_PORT" "$name" "$(html "$title")" "$(html "$lang")"
@@ -439,12 +442,14 @@ page_head() { # $1=title [$2=more for the head]
 $2}
 <title>$1</title>
 <style>
-body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;padding:20px 16px 40px;line-height:1.5;color:#1f2328;background:#fbfaf7}
-main{max-width:34em;margin:0 auto}h1{font-size:1.7em;margin:.2em 0 .1em}h2{font-size:1.15em;margin:1.6em 0 .3em}
-.lead{font-size:1.1em}.box{background:#fff;border:1px solid #e4e1da;border-radius:10px;padding:12px 16px;margin:14px 0}
-.call{border-color:#e7b4b4;background:#fff7f7}.when{color:#666;font-size:.9em;margin-top:-.2em}.old{color:#a33}.ok{border-color:#a9d3b5;background:#f3fbf5}small{color:#666}ul{padding-left:1.2em}li{margin:.2em 0}
-button{font:inherit;font-size:1.15em;font-weight:600;padding:12px 28px;border:0;border-radius:10px;background:#2f6f4e;color:#fff;cursor:pointer}
-@media (prefers-color-scheme:dark){body{color:#e8e6e3;background:#17191c}.box{background:#202328;border-color:#3a3d42}.call{background:#2a1f20;border-color:#6b3b3b}.ok{background:#1d2a22;border-color:#3d6b4c}small{color:#aaa}button{background:#3f8f66}}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;padding:16px 16px 40px;line-height:1.5;color:#2b2420;background:#f7f1e6}
+main{max-width:34em;margin:0 auto}h1{font-size:1.7em;margin:.2em 0 .1em;color:#8a3a22}h2{font-size:1.15em;margin:1.6em 0 .3em;color:#4d5a1f}a{color:#1f6670}
+.lead{font-size:1.1em}.box{background:#fffdf8;border:1px solid #e2d6c3;border-radius:10px;padding:12px 16px;margin:14px 0}
+.call{border-color:#e7b4b4;background:#fff7f7}.when{color:#666;font-size:.9em;margin-top:-.2em}.old{color:#a33}.ok{border-color:#a9d3b5;background:#f3fbf5}small{color:#665c52}ul{padding-left:1.2em}li{margin:.2em 0}
+button{font:inherit;font-size:1.15em;font-weight:600;padding:12px 28px;border:0;border-radius:10px;background:#56661f;color:#fff;cursor:pointer}
+.hero{display:block;width:100%;height:auto;border-radius:12px;image-rendering:pixelated;margin:0 0 10px}
+.ic{width:40px;height:40px;padding:4px;margin-right:10px;border-radius:9px;background:#fbf3e2;box-shadow:0 0 0 1px #e2d6c3;vertical-align:middle}
+@media (prefers-color-scheme:dark){body{color:#ece6da;background:#141a26}h1{color:#f2b55e}h2{color:#c9d77a}a{color:#8fd0d8}.box{background:#1d2433;border-color:#33405a}.call{background:#2a1f20;border-color:#6b3b3b}.ok{background:#1d2a22;border-color:#3d6b4c}small{color:#b4ada2}.ic{box-shadow:none}}
 </style></head><body><main>
 HTML
 }
@@ -475,24 +480,49 @@ put_file() {
 	fi
 }
 
-# The page neighbors see: plain HTML, no scripts or images, small; one
-# version per mode. Text from the settings is escaped.
+# The pictures, copied into the page's folder (uhttpd -S serves nothing
+# whose real path is outside it), only when they changed. PNG: uhttpd has
+# no type for WebP.
+copy_art() {
+	local f n
+	mkdir -p "$WWW/art" && chmod 755 "$WWW/art" || return 1
+	for f in "$ART"/*.png; do
+		[ -s "$f" ] || continue
+		n="$WWW/art/${f##*/}"
+		cmp -s "$f" "$n" 2>/dev/null && continue
+		cp "$f" "$n.new" && chmod 644 "$n.new" && mv "$n.new" "$n"
+	done
+}
+
+# A picture, when it is there. Decorative (alt=""): the text says it all.
+art_img() { # $1=name $2=class $3=width $4=height
+	[ -s "$WWW/art/$1.png" ] && printf '<img class="%s" src="/art/%s.png" alt="" width="%s" height="%s">' "$2" "$1" "$3" "$4"
+	return 0
+}
+icon() { art_img "$1" ic 40 40; }
+
+# The page neighbors see: plain HTML, no scripts, small, with a picture of
+# the neighborhood (day in Prepared mode, evening in Emergency mode) and
+# three icons; one version per mode. Text from the settings is escaped.
 write_page() {
 	local operator note ssid run_by
 	mkdir -p "$WWW" && chmod 755 "$WWW" || return 1
 	[ -n "$PREFIX" ] && write_portal
+	copy_art
 	operator=$(html "$WELCOME_OPERATOR")
 	note=$(html "$WELCOME_NOTE")
 	ssid=$(html "$SSID")
 	run_by=''; [ -n "$operator" ] && run_by=", run by $operator"
 	{
 		page_head 'Hey Neighbor'
+		if [ "$MODE" = emergency ]; then art_img evening hero 1344 768; else art_img day hero 1344 768; fi
 		echo '<h1>Hey Neighbor</h1>'
 		if [ "$MODE" = emergency ]; then
 			printf '<p class="lead">This Wi-Fi is a neighborhood hub%s. It is open now for <strong>texting, Wi-Fi calling and email</strong>.</p>\n' "$run_by"
 			social_html
 			strict_on && echo '<div class="box call">Today&#39;s shared data is used up, so connections are slow until midnight. Short texts still get through.</div>'
-			printf '%s\n' '<form method="post" action="/cgi-bin/connect"><button type="submit">Connect</button></form>' \
+			printf '<form method="post" action="/cgi-bin/connect">%s<button type="submit">Connect</button></form>\n' "$(icon connect)"
+			printf '%s\n' \
 				'<p><small>Connect lasts 12 hours. Video, web browsing and app updates are blocked so the shared connection lasts.</small></p>'
 		else
 			printf '<p class="lead">This Wi-Fi is a neighborhood preparedness hub%s.</p>\n' "$run_by"
@@ -507,7 +537,7 @@ write_page() {
 			printf '%s\n' '<li><strong>Send short, text-only messages.</strong> Photos and group texts may not go through.</li>' \
 				'<li>Messages wait and send by themselves if the connection pauses.</li></ul>'
 		else
-			echo '<h2>If phones and internet go down</h2>'
+			printf '<h2>%sIf phones and internet go down</h2>\n' "$(icon connect)"
 			printf '<p>This network may open for texting, Wi-Fi calling and email, with news for the neighborhood on this page. Join &#8220;%s&#8221; and open any web page to get here.</p>\n' "$ssid"
 		fi
 		library_html
@@ -544,7 +574,7 @@ latest_html() {
 		ts=$(echo "$line" | cut -d'|' -f2); src=$(echo "$line" | cut -d'|' -f3); text=$(echo "$line" | cut -d'|' -f4-)
 		printf '<div class="box"><small>%s%s</small><br>%s</div>\n' "$(hhmm "$ts")" "$( [ -n "$src" ] && printf ', %s' "$(html "$src")")" "$(html "$text")"
 	fi
-	printf '<p><a href="http://%s/info.html"><strong>News and alerts</strong></a>: weather alerts, the forecast, evacuations, shelters, fires and roads.</p>\n' "$IPADDR"
+	printf '<p>%s<a href="http://%s/info.html"><strong>News and alerts</strong></a>: weather alerts, the forecast, evacuations, shelters, fires and roads.</p>\n' "$(icon news)" "$IPADDR"
 }
 
 # --------------------------------------------------- hardware acceleration

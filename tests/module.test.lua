@@ -58,6 +58,23 @@ ok(r.err_code == -1 and #SPAWNED == 3, "switch refuses anything but on or off")
 r = M.get_status()
 ok(r.ok == true and SPAWNED[4] == "/usr/bin/commshub status", "get_status runs the backend's status")
 
+good = true
+for _, c in ipairs({ { "", true }, { "county.example.gov", true }, { "a.example.org b.example.com", true }, { "County.Example.GOV", true },
+    { "localhost", false }, { "x;reboot.com", false }, { "-bad.example", false }, { "a..b", false }, { "$(id).example", false } }) do
+    if M.FIELDS.allow_extra.check(c[1]) ~= c[2] then good = false; print("  allow_extra " .. c[1]) end
+end
+ok(good, "the module accepts only DNS names (with a dot) in the extra allowed names")
+
+SPAWNED = {}
+M.emergency({ on = true }); M.emergency({ on = false }); M.allow_name({ name = "County.Example.gov" })
+ok(SPAWNED[1] == "/usr/bin/commshub emergency on" and SPAWNED[2] == "/usr/bin/commshub emergency off" and SPAWNED[3] == "/usr/bin/commshub allow county.example.gov",
+    "the Emergency switch and Allow run the backend, with no shell (names in lower case)")
+r = M.allow_name({ name = "x;reboot" })
+local r2 = M.emergency({ on = "maybe" })
+ok(r.err_code == -1 and r2.err_code == -1 and #SPAWNED == 3, "a bad name or a bad switch value runs nothing")
+r = M.set_config({ values = { mode = "emergency" } })
+ok(r.err_code == -1 and r.field == "mode", "the mode can't be changed through set_config")
+
 SPAWNED = {}
 M.fetch_archive({ name = "ready.gov_en_all" }); M.remove_archive({ name = "ready.gov_en_all" }); M.install_reader({})
 ok(SPAWNED[1] == "/usr/bin/commshub library fetch ready.gov_en_all" and SPAWNED[2] == "/usr/bin/commshub library remove ready.gov_en_all"

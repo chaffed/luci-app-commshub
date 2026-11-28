@@ -31,7 +31,8 @@ return view.extend({
 			rows.push(E('p', { 'class': 'commshub-state' }, [ E('strong', {}, [ _('The hub is on.') ]) ]),
 				E('p', {}, [ _('Open network: '), E('strong', {}, [ st.ssid ]), ' ', _('on %s, addresses %s.').format(app.bands(st.radios), st.network) ]),
 				E('p', {}, [ devices === 1 ? _('1 device connected.') : _('%d devices connected.').format(devices || 0) ]),
-				E('p', {}, [ _('Prepared mode: no internet on this network. Neighbors who join see the welcome page, and their phones keep using cellular for data.') ]),
+				E('p', {}, [ st.mode === 'emergency' ? _('Emergency mode: neighbors who tap Connect get texting, Wi-Fi calling and email.')
+					: _('Prepared mode: no internet on this network. Neighbors who join see the welcome page, and their phones keep using cellular for data.') ]),
 				st.web
 					? E('p', {}, [ _('Welcome page: shown when someone joins, or at %s. Preview it from your home network: ').format(st.hub_name),
 						E('a', { 'href': 'http://%s:%d/'.format(st.lan_ip, st.web_port), 'target': '_blank', 'rel': 'noopener' }, [ 'http://%s:%d/'.format(st.lan_ip, st.web_port) ]) ])
@@ -47,6 +48,53 @@ return view.extend({
 			rows.push(E('p', { 'class': 'commshub-problem' }, [ (st.on ? _('The new settings could not be applied; the hub keeps the ones before: %s')
 				: _('The hub could not be switched on: %s')).format(app.reasonText(st.problem)) ]));
 		return E('div', {}, rows);
+	},
+
+	/* Emergency mode: filtered internet for devices that tap Connect. */
+	renderEmergency: function(st, refresh) {
+		var self = this, rows = [], on = st.mode === 'emergency';
+		if (!st.on) return E('div', {});
+		rows.push(E('h3', {}, [ _('Emergency mode') ]));
+		if (on) {
+			rows.push(E('p', { 'class': 'commshub-state' }, [ E('strong', {}, [ _('Emergency mode is on.') ]) ]),
+				E('p', {}, [ _('Neighbors who tap Connect on the welcome page can text, call over Wi-Fi, use messaging apps and email through this router\'s internet for 12 hours. Everything else is blocked.') ]),
+				E('p', {}, [ st.connected === 1 ? _('1 device connected.') : _('%d devices connected.').format(st.connected || 0), ' ',
+					_('%d allowed addresses in use.').format(st.allowed_addresses || 0) ]));
+			var refused = (st.refused || []).filter(function(r) { return app.isDomain(r.name); });
+			if (refused.length) {
+				rows.push(E('p', {}, [ _('Names phones asked for that were refused. Allow one only if it is something neighbors need (a carrier, a messaging app, an official site):') ]),
+					E('table', { 'class': 'table', 'id': 'commshub-refused' }, refused.slice(0, 12).map(function(r) {
+						return E('tr', { 'class': 'tr' }, [
+							E('td', { 'class': 'td' }, [ E('code', {}, [ r.name ]) ]),
+							E('td', { 'class': 'td' }, [ r.count === 1 ? _('once') : _('%d times').format(r.count) ]),
+							E('td', { 'class': 'td' }, [ E('button', { 'class': 'cbi-button', 'data-allow': r.name, 'click': ui.createHandlerFn(self, function() {
+								return app.callAllowName(r.name).then(refresh).catch(function(e) {
+									ui.addNotification(null, E('p', {}, [ _('Not allowed: %s').format(String(e.message || e)) ]), 'warning');
+								});
+							}) }, [ _('Allow') ]) ])
+						]);
+					})));
+			}
+		} else {
+			rows.push(E('p', {}, [ _('Off: the open network has no internet. Switch it on when cell service and home internet are down and this router has a way out (satellite, cellular, a working line). Neighbors then tap Connect to text, call and email. Wi-Fi does not restart.') ]));
+		}
+		rows.push(E('p', {}, [ E('button', { 'class': 'cbi-button ' + (on ? 'cbi-button-negative' : 'cbi-button-action'), 'id': 'commshub-emergency',
+			'disabled': st.busy ? '' : null, 'click': function() {
+				ui.showModal(on ? _('Switch Emergency mode off?') : _('Switch Emergency mode on?'), [
+					E('p', {}, [ on ? _('Connected neighbors lose texting, calling and email through this hub. The welcome page and library stay.')
+						: _('Neighbors who tap Connect can text, call over Wi-Fi and email through this router\'s internet; that counts against your data plan. Wi-Fi does not restart.') ]),
+					E('div', { 'class': 'right' }, [
+						E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
+						E('button', { 'class': 'cbi-button cbi-button-action', 'click': ui.createHandlerFn(self, function() {
+							return app.callEmergency(!on).then(function() { ui.hideModal(); return refresh(); }).catch(function(e) {
+								ui.hideModal();
+								ui.addNotification(null, E('p', {}, [ _('Emergency mode was not switched: %s').format(String(e.message || e)) ]), 'warning');
+							});
+						}) }, [ on ? _('Switch off') : _('Switch on') ])
+					])
+				]);
+			} }, [ on ? _('Switch Emergency mode off') : _('Switch Emergency mode on') ]) ]));
+		return E('div', { 'class': 'cbi-section', 'id': 'commshub-emergency-section' }, rows);
 	},
 
 	/* The offline library: Kiwix archives on the USB drive. */
@@ -123,7 +171,7 @@ return view.extend({
 	},
 
 	render: function(st) {
-		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {}), libBox = E('div', {});
+		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {}), libBox = E('div', {}), emBox = E('div', {});
 		var current = st || {};
 
 		var draw = function(s) {
@@ -131,6 +179,7 @@ return view.extend({
 			box.replaceChildren(self.renderStatus(current));
 			btnBox.replaceChildren(self.renderButton(current, flip));
 			libBox.replaceChildren(self.renderLibrary(current, refresh));
+			emBox.replaceChildren(self.renderEmergency(current, refresh));
 		};
 		var refresh = function() { return app.callStatus().then(draw); };
 
@@ -160,11 +209,13 @@ return view.extend({
 
 		btnBox.replaceChildren(this.renderButton(current, flip));
 		libBox.replaceChildren(this.renderLibrary(current, refresh));
+		emBox.replaceChildren(this.renderEmergency(current, refresh));
 		poll.add(function() { return refresh().catch(function() {}); }, 5);
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, [ _('Comms Hub') ]),
 			E('div', { 'class': 'cbi-section' }, [ box, btnBox ]),
+			emBox,
 			libBox
 		]);
 	},

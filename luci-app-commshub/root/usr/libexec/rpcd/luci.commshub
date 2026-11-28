@@ -8,12 +8,29 @@
 
 case "$1" in
 	list)
-		echo '{"status":{},"switch":{"on":false},"install_reader":{},"fetch_archive":{"name":"str"},"remove_archive":{"name":"str"}}'
+		echo '{"status":{},"switch":{"on":false},"install_reader":{},"fetch_archive":{"name":"str"},"remove_archive":{"name":"str"},"emergency":{"on":false},"allow_name":{"name":"str"}}'
 		;;
 	call)
 		case "$2" in
 			status)
 				/usr/bin/commshub status
+				;;
+			emergency)
+				read -r input
+				json_load "$input"
+				json_get_var on on
+				if [ "$on" = 1 ] || [ "$on" = true ]; then
+					/usr/bin/commshub emergency on
+				else
+					/usr/bin/commshub emergency off
+				fi
+				;;
+			allow_name)
+				read -r input
+				json_load "$input"
+				json_get_var name name
+				case $name in ''|*[!A-Za-z0-9.-]*) echo '{"ok":false}'; exit 0 ;; esac
+				/usr/bin/commshub allow "$name"
 				;;
 			install_reader)
 				/usr/bin/commshub library reader

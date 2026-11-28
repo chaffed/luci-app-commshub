@@ -157,6 +157,23 @@ async function waitFor(fn, ms) {
 		ok(welcome.body.indexOf('href="http://192.168.20.1:8481/content/ready.gov_en_all"') >= 0, 'the welcome page links to the library');
 		await page.waitForSelector('text=Neighbors can read it now', { timeout: 15000 });
 		ok(true, 'LuCI Overview: says neighbors can read the library now');
+
+		/* Emergency mode: no Wi-Fi restart, so no Wi-Fi warning. */
+		var radios = router('for c in network wireless; do uci export $c; done | md5sum');
+		await page.click('#commshub-emergency');
+		await page.waitForSelector('text=Switch Emergency mode on?', { timeout: 5000 });
+		ok(await page.isVisible('.modal >> text=Wi-Fi does not restart'), 'LuCI: the Emergency switch asks first, and says Wi-Fi does not restart');
+		await page.click('.modal button:has-text("Switch on")');
+		await page.waitForSelector('text="Emergency mode is on."', { timeout: 30000 });
+		ok(router('uci -q get commshub.main.mode').trim() === 'emergency' && router('for c in network wireless; do uci export $c; done | md5sum') === radios,
+			'LuCI: Emergency mode is on, and the network and Wi-Fi configs are untouched');
+		ok(await waitFor(async function() { return (await fetchRaw(HUB + '/', '192.168.20.1')).body.indexOf('action="/cgi-bin/connect"') >= 0; }, 15000),
+			'the welcome page now has the Connect button');
+		router('printf "youtube.com 9\\nexample-county.gov 2\\n" > /var/run/commshub/refused');
+		await page.waitForSelector('#commshub-refused >> text=example-county.gov', { timeout: 15000 });
+		await page.click('button[data-allow="example-county.gov"]');
+		ok(await waitFor(function() { return router('uci -q get commshub.main.allow_extra || true').trim() === 'example-county.gov'; }, 15000),
+			'LuCI: Allow adds a refused name to the extra allowed names');
 		await page.screenshot({ path: path.join(SHOTS, 'luci-on.png') });
 
 		router('uci set commshub.main.ssid=\'' + MARKUP + '\' && uci commit commshub && COMMSHUB_NO_RELOAD=1 commshub apply');
@@ -201,6 +218,12 @@ async function waitFor(fn, ms) {
 		await frame.waitForSelector('text="The hub is on."', { timeout: 15000 });
 		ok(await frame.isVisible('text=Joe\'s "Wi-Fi"'), 'GL panel: the Overview runs inside the panel and shows the network');
 		await page.screenshot({ path: path.join(SHOTS, 'gl-on.png'), fullPage: true });
+		await frame.waitForSelector('text="Emergency mode is on."', { timeout: 15000 });
+		await frame.click('#commshub-emergency');
+		await frame.waitForSelector('text=Switch Emergency mode off?', { timeout: 5000 });
+		await frame.click('#app-modal button:has-text("Switch off")');
+		await frame.waitForSelector('#commshub-emergency-section >> text=Off: the open network has no internet', { timeout: 30000 });
+		ok(router('uci -q get commshub.main.mode').trim() === 'prepared', 'GL panel: Emergency mode switches off');
 		await frame.click('#commshub-switch');
 		await frame.waitForSelector('text=Switch the hub off?', { timeout: 5000 });
 		await frame.click('#app-modal button:has-text("Switch off")');

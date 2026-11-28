@@ -55,7 +55,7 @@ check "[ \"\$(uci -q get wireless.commshub2g.ifname)\" = wlan08 ] && [ \"\$(uci 
 check "! uci -q get wireless.commshub6g" "on: nothing on 6 GHz (it cannot be open)"
 check "[ \"\$(uci -q get firewall.commshub.input)\" = REJECT ] && [ \"\$(uci -q get firewall.commshub.forward)\" = REJECT ]" "on: the zone rejects by default"
 check "! fwd_from_zone" "on: no forwarding out of the zone (no internet, no household LAN)"
-check "[ \"\$(uci -q get firewall.commshub_dns.dest_port)\" = 53 ] && [ \"\$(uci -q get firewall.commshub_dhcp.dest_port)\" = 67-68 ]" "on: only DHCP and DNS reach the router"
+check "[ \"\$(uci -q get firewall.commshub_dns.dest_port)\" = \"53 5354\" ] && [ \"\$(uci -q get firewall.commshub_dhcp.dest_port)\" = 67-68 ]" "on: only DHCP and DNS (the household'"'"'s and the hub'"'"'s own) reach the router"
 if fw4 print >/tmp/fw4.nft 2>/tmp/fw4.err; then
 	# Which devices are in the zone comes from netifd, which does not run here.
 	check "grep -q \"chain input_commshub\" /tmp/fw4.nft && grep -q \"chain forward_commshub\" /tmp/fw4.nft && grep -q Comms-Hub-DNS /tmp/fw4.nft && grep -q Comms-Hub-DHCP /tmp/fw4.nft" "on: fw4 builds the zone and its DHCP and DNS rules"

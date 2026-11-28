@@ -1,0 +1,18 @@
+# Comms Hub, Emergency mode: the mail tier (mail apps: IMAP, SMTP, sign-in).
+# One name per line; each also allows its subdomains.
+
+# Gmail
+imap.gmail.com
+smtp.gmail.com
+# Outlook / Microsoft 365
+outlook.office365.com
+smtp.office365.com
+login.microsoftonline.com
+login.live.com
+# Yahoo
+imap.mail.yahoo.com
+smtp.mail.yahoo.com
+login.yahoo.com
+# iCloud Mail
+imap.mail.me.com
+smtp.mail.me.com

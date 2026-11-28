@@ -10,6 +10,8 @@
 #   commshub revert           undo every router change and switch off
 #                             (run when the package is removed)
 #   commshub status           state, as JSON
+#   commshub emergency on|off switch Emergency mode (filtered internet) on or off
+#   commshub allow NAME       add a name to those Emergency mode allows
 #   commshub page             write the welcome page (RAM) from the settings
 #   commshub daemon           started by /etc/init.d/commshub
 #
@@ -31,7 +33,7 @@
 # shellcheck shell=dash
 
 CONFIG=commshub
-VERSION=0.3.0   # the package's PKG_VERSION
+VERSION=0.4.0   # the package's PKG_VERSION
 STATE_DIR=${COMMSHUB_STATE_DIR:-/etc/commshub}
 RUN_DIR=${COMMSHUB_RUN_DIR:-/var/run/commshub}
 ECM_DIR=${COMMSHUB_ECM_DIR:-/sys/kernel/debug/ecm}
@@ -108,6 +110,9 @@ load_config() {
 	RADIO_5G=$(uci -q get "$CONFIG.main.radio_5g"); [ "$RADIO_5G" = 0 ] || RADIO_5G=1
 	WELCOME_OPERATOR=$(clean_line "$(uci -q get "$CONFIG.main.welcome_operator")")
 	WELCOME_NOTE=$(clean_line "$(uci -q get "$CONFIG.main.welcome_note")")
+	MODE=$(uci -q get "$CONFIG.main.mode"); [ "$MODE" = emergency ] || MODE=prepared
+	TIER_MAIL=$(uci -q get "$CONFIG.main.tier_mail"); [ "$TIER_MAIL" = 0 ] || TIER_MAIL=1
+	ALLOW_EXTRA=$(uci -q get "$CONFIG.main.allow_extra" | tr -c 'A-Za-z0-9.\n-' ' ' | tr -s ' ')
 	PREFIX=$(ip_prefix "$IPADDR")
 }
 
@@ -182,7 +187,8 @@ sections_present() {
 	local b s
 	for s in network.commshub network.commshub_br dhcp.commshub dhcp.commshub_name firewall.commshub \
 		firewall.commshub_dhcp firewall.commshub_dns firewall.commshub_web firewall.commshub_portal \
-		firewall.commshub_library; do
+		firewall.commshub_library firewall.commshub_dnsredir firewall.commshub_nft_sets firewall.commshub_nft_fwd \
+		firewall.commshub_nft_nat; do
 		UCI get "$s" >/dev/null || return 1
 	done
 	for b in $RADIOS; do UCI get "wireless.commshub$b" >/dev/null || return 1; done
@@ -258,7 +264,7 @@ add_sections() {
 	UCI set firewall.commshub_dns.name=Comms-Hub-DNS
 	UCI set firewall.commshub_dns.src=commshub
 	UCI set firewall.commshub_dns.proto='tcp udp'
-	UCI set firewall.commshub_dns.dest_port=53
+	UCI set firewall.commshub_dns.dest_port="53 $DNS_PORT"
 	UCI set firewall.commshub_dns.target=ACCEPT
 	# The welcome page: its port on the router, and every plain-HTTP
 	# request from the open network (to any address, the router's own
@@ -276,6 +282,31 @@ add_sections() {
 	UCI set firewall.commshub_library.proto=tcp
 	UCI set firewall.commshub_library.dest_port="$LIBRARY_PORT"
 	UCI set firewall.commshub_library.target=ACCEPT
+	# Every DNS query from the open network, to any address, goes to the
+	# hub's own DNS server (Prepared: hub names only; Emergency: allowlist).
+	UCI set firewall.commshub_dnsredir=redirect
+	UCI set firewall.commshub_dnsredir.name=Comms-Hub-DNS-Redirect
+	UCI set firewall.commshub_dnsredir.src=commshub
+	UCI set firewall.commshub_dnsredir.proto='tcp udp'
+	UCI set firewall.commshub_dnsredir.src_dport=53
+	UCI set firewall.commshub_dnsredir.dest_port="$DNS_PORT"
+	UCI set firewall.commshub_dnsredir.target=DNAT
+	# The sets and Emergency mode's rules, from files the hub writes (fw4
+	# skips a missing file).
+	UCI set firewall.commshub_nft_sets=include
+	UCI set firewall.commshub_nft_sets.type=nftables
+	UCI set firewall.commshub_nft_sets.path="$NFT_DIR/sets.nft"
+	UCI set firewall.commshub_nft_sets.position=table-post
+	UCI set firewall.commshub_nft_fwd=include
+	UCI set firewall.commshub_nft_fwd.type=nftables
+	UCI set firewall.commshub_nft_fwd.path="$NFT_DIR/forward.nft"
+	UCI set firewall.commshub_nft_fwd.position=chain-pre
+	UCI set firewall.commshub_nft_fwd.chain=forward_commshub
+	UCI set firewall.commshub_nft_nat=include
+	UCI set firewall.commshub_nft_nat.type=nftables
+	UCI set firewall.commshub_nft_nat.path="$NFT_DIR/nat.nft"
+	UCI set firewall.commshub_nft_nat.position=chain-pre
+	UCI set firewall.commshub_nft_nat.chain=dstnat_commshub
 	UCI set firewall.commshub_portal=redirect
 	UCI set firewall.commshub_portal.name=Comms-Hub-Welcome-Redirect
 	UCI set firewall.commshub_portal.src=commshub
@@ -331,7 +362,7 @@ web_running() { pgrep -f "uhttpd .*-p 0.0.0.0:$WEB_PORT" >/dev/null 2>&1; }
 # While on: the page is served, and the library exactly when it can be (a
 # drive plugged in or pulled out changes that).
 instances_ok() {
-	web_running || return 1
+	web_running && dns_running || return 1
 	if library_ready; then library_running; else ! library_running; fi
 }
 
@@ -349,66 +380,116 @@ library_html() {
 	printf '</ul>\n'
 }
 
-# Every other address on the web server answers with a redirect to the
-# page. Phones decide "sign-in needed" from it: Android only for 200-399
-# (a 404 counts as no internet, without a sign-in notice), Apple for
-# anything but its "Success" page.
-write_portal() {
-	local f="$WWW/cgi-bin/portal"
-	mkdir -p "$WWW/cgi-bin" && chmod 755 "$WWW" "$WWW/cgi-bin" || return 1
-	printf '#!/bin/sh\nprintf "Status: 302 Found\\r\\nLocation: http://%s/\\r\\nCache-Control: no-store\\r\\nContent-Type: text/plain\\r\\n\\r\\nHey Neighbor: http://%s/\\n"\n' "$IPADDR" "$IPADDR" > "$f.new" &&
-		chmod 755 "$f.new" && mv "$f.new" "$f"
+write_cgi() { # $1=name $2=backend subcommand
+	local f="$WWW/cgi-bin/$1"
+	printf '#!/bin/sh\nexec /usr/bin/commshub %s\n' "$2" > "$f.new" && chmod 755 "$f.new" && mv "$f.new" "$f"
 }
 
-# The page neighbors see: plain HTML, no scripts or images, small. Text
-# from the settings is escaped. Written only when it changes.
-write_page() {
-	local f="$WWW/index.html" operator note
-	# uhttpd serves only files everyone may read; a run started from the
-	# web pages has a umask that would make them root-only.
-	mkdir -p "$WWW" && chmod 755 "$WWW" || return 1
-	[ -n "$PREFIX" ] && write_portal
-	operator=$(html "$WELCOME_OPERATOR")
-	note=$(html "$WELCOME_NOTE")
-	{
-		cat <<HTML
+# The two small CGIs the page server runs: every unknown address (the
+# portal: a redirect to the page, or "online" for a connected device) and
+# the Connect button. Both hand over to this program.
+write_portal() {
+	mkdir -p "$WWW/cgi-bin" && chmod 755 "$WWW" "$WWW/cgi-bin" || return 1
+	write_cgi portal cgi-portal
+	write_cgi connect cgi-connect
+}
+
+page_head() { # $1=title
+	cat <<HTML
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hey Neighbor</title>
+<title>$1</title>
 <style>
 body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;padding:20px 16px 40px;line-height:1.5;color:#1f2328;background:#fbfaf7}
 main{max-width:34em;margin:0 auto}h1{font-size:1.7em;margin:.2em 0 .1em}h2{font-size:1.15em;margin:1.6em 0 .3em}
 .lead{font-size:1.1em}.box{background:#fff;border:1px solid #e4e1da;border-radius:10px;padding:12px 16px;margin:14px 0}
-.call{border-color:#e7b4b4;background:#fff7f7}small{color:#666}ul{padding-left:1.2em}li{margin:.2em 0}
-@media (prefers-color-scheme:dark){body{color:#e8e6e3;background:#17191c}.box{background:#202328;border-color:#3a3d42}.call{background:#2a1f20;border-color:#6b3b3b}small{color:#aaa}}
+.call{border-color:#e7b4b4;background:#fff7f7}.ok{border-color:#a9d3b5;background:#f3fbf5}small{color:#666}ul{padding-left:1.2em}li{margin:.2em 0}
+button{font:inherit;font-size:1.15em;font-weight:600;padding:12px 28px;border:0;border-radius:10px;background:#2f6f4e;color:#fff;cursor:pointer}
+@media (prefers-color-scheme:dark){body{color:#e8e6e3;background:#17191c}.box{background:#202328;border-color:#3a3d42}.call{background:#2a1f20;border-color:#6b3b3b}.ok{background:#1d2a22;border-color:#3d6b4c}small{color:#aaa}button{background:#3f8f66}}
 </style></head><body><main>
-<h1>Hey Neighbor</h1>
-<p class="lead">This Wi-Fi is a neighborhood preparedness hub$( [ -n "$operator" ] && printf ', run by %s' "$operator").</p>
-<p>There&#39;s no internet on it today, and that&#39;s on purpose: your phone keeps using its own data for everything else.</p>
 HTML
-		[ -n "$note" ] && printf '<div class="box">%s</div>\n' "$note"
-		printf '%s\n' '<div class="box call"><strong>Life-threatening emergency? Call 911.</strong></div>' \
-			'<h2>If phones and internet go down</h2>'
-		printf '<p>This network may open for texting, Wi-Fi calling and email, with news for the neighborhood on this page. Join &#8220;%s&#8221; and open any web page to get here.</p>\n' "$(html "$SSID")"
-		library_html
-		cat <<'HTML'
-<h2>Get ready now</h2>
-<ul>
+}
+
+page_tips() {
+	cat <<'HTML'
 <li><strong>Turn on Wi-Fi calling</strong> and add your emergency address (many carriers need it before it works).<br>
 <small>iPhone: Settings &#8250; Phone &#8250; Wi-Fi Calling. Android: Phone app &#8250; Settings &#8250; Calls &#8250; Wi-Fi calling (names vary).</small></li>
-<li><strong>Know a short message</strong> to send family: where you are and that you&#39;re OK. Short texts get through when calls don&#39;t.</li>
-<li><strong>Keep a charged power bank</strong> and a battery or crank radio.</li>
-</ul>
+HTML
+}
+
+page_foot() {
+	cat <<'HTML'
 <p><small>Plain page, no tracking. This hub doesn&#39;t see your messages: they stay encrypted by your apps.</small></p>
 </main></body></html>
 HTML
-	} > "$f.new" && chmod 644 "$f.new" || return 1
-	if [ -s "$f" ] && [ "$(md5sum < "$f")" = "$(md5sum < "$f.new")" ]; then
-		rm -f "$f.new"
+}
+
+# Write $1 from stdin, readable by everyone (uhttpd serves only those; a
+# run started from the web pages has a umask that would make it root-only),
+# only when it changed.
+put_file() {
+	cat > "$1.new" && chmod 644 "$1.new" || return 1
+	if [ -s "$1" ] && [ "$(md5sum < "$1")" = "$(md5sum < "$1.new")" ]; then
+		rm -f "$1.new"
 	else
-		mv "$f.new" "$f"
+		mv "$1.new" "$1"
 	fi
+}
+
+# The page neighbors see: plain HTML, no scripts or images, small; one
+# version per mode. Text from the settings is escaped.
+write_page() {
+	local operator note ssid run_by
+	mkdir -p "$WWW" && chmod 755 "$WWW" || return 1
+	[ -n "$PREFIX" ] && write_portal
+	operator=$(html "$WELCOME_OPERATOR")
+	note=$(html "$WELCOME_NOTE")
+	ssid=$(html "$SSID")
+	run_by=''; [ -n "$operator" ] && run_by=", run by $operator"
+	{
+		page_head 'Hey Neighbor'
+		echo '<h1>Hey Neighbor</h1>'
+		if [ "$MODE" = emergency ]; then
+			printf '<p class="lead">This Wi-Fi is a neighborhood hub%s. It is open now for <strong>texting, Wi-Fi calling and email</strong>.</p>\n' "$run_by"
+			printf '%s\n' '<form method="post" action="/cgi-bin/connect"><button type="submit">Connect</button></form>' \
+				'<p><small>Connect lasts 12 hours. Video, web browsing and app updates are blocked so the shared connection lasts.</small></p>'
+		else
+			printf '<p class="lead">This Wi-Fi is a neighborhood preparedness hub%s.</p>\n' "$run_by"
+			echo '<p>There&#39;s no internet on it today, and that&#39;s on purpose: your phone keeps using its own data for everything else.</p>'
+		fi
+		[ -n "$note" ] && printf '<div class="box">%s</div>\n' "$note"
+		echo '<div class="box call"><strong>Life-threatening emergency? Call 911.</strong></div>'
+		if [ "$MODE" = emergency ]; then
+			echo '<h2>After you connect</h2><ul>'
+			page_tips
+			printf '%s\n' '<li><strong>Send short, text-only messages.</strong> Photos and group texts may not go through.</li>' \
+				'<li>Messages wait and send by themselves if the connection pauses.</li></ul>'
+		else
+			echo '<h2>If phones and internet go down</h2>'
+			printf '<p>This network may open for texting, Wi-Fi calling and email, with news for the neighborhood on this page. Join &#8220;%s&#8221; and open any web page to get here.</p>\n' "$ssid"
+		fi
+		library_html
+		if [ "$MODE" != emergency ]; then
+			echo '<h2>Get ready now</h2><ul>'
+			page_tips
+			printf '%s\n' '<li><strong>Know a short message</strong> to send family: where you are and that you&#39;re OK. Short texts get through when calls don&#39;t.</li>' \
+				'<li><strong>Keep a charged power bank</strong> and a battery or crank radio.</li></ul>'
+		fi
+		page_foot
+	} | put_file "$WWW/index.html" || return 1
+	# The page the Connect button answers with.
+	{
+		page_head 'Connected'
+		echo '<h1>You&#39;re connected</h1>'
+		echo '<div class="box ok">Texting, Wi-Fi calling, messaging apps and email work for the next 12 hours.</div>'
+		echo '<ul>'
+		page_tips
+		echo '<li><strong>Send short, text-only messages.</strong> Photos and group texts may not go through.</li></ul>'
+		echo '<div class="box call"><strong>Life-threatening emergency? Call 911.</strong></div>'
+		printf '<p><a href="http://%s/">Back to the hub&#39;s page</a></p>\n' "$IPADDR"
+		page_foot
+	} | put_file "$WWW/connected.html"
 }
 
 # --------------------------------------------------- hardware acceleration
@@ -487,13 +568,19 @@ apply_locked() {
 			result "failed:$PROBLEM"
 			return 1
 		fi
+		if [ "$MODE" = emergency ] && ! has_nftset; then
+			log "Emergency mode needs dnsmasq-full (nftset); staying in Prepared mode"
+			result failed:no_nftset
+			MODE=prepared
+		fi
 		hash=$(settings_hash)
 		write_page
 		if [ "$(applied_get on)" = 1 ] && [ "$(applied_get hash)" = "$hash" ] && sections_present; then
 			ecm_pause
+			apply_mode
 			instances_ok || sync_service
 			# Settings put back after a failed change: clear the failure.
-			grep -q ' failed:' "$RUN_DIR/result" 2>/dev/null && result ok
+			grep -q ' failed:' "$RUN_DIR/result" 2>/dev/null && [ "$MODE" = "$(uci -q get "$CONFIG.main.mode" || echo prepared)" ] && result ok
 			return 0
 		fi
 		# Written down before anything changes, so a power cut half way
@@ -502,6 +589,8 @@ apply_locked() {
 		applied_set on 1
 		[ -n "$(applied_get at)" ] || applied_set at "$(date +%s)"
 		remove_sections
+		write_nft >/dev/null
+		write_dns >/dev/null
 		add_sections
 		if ! commit_all; then
 			log "could not save the router settings"
@@ -512,6 +601,8 @@ apply_locked() {
 		write_page   # again: now that the hub is on, the library can be listed
 		ecm_pause
 		reload_router
+		applied_set mode "$MODE"
+		[ "$MODE" = emergency ] && restore_authorized
 		sync_service
 		log "switched on: \"$SSID\" on$RADIOS, $PREFIX.0/24"
 		result ok
@@ -523,13 +614,16 @@ apply_locked() {
 			ecm_restore
 			rm -f "$(APPLIED)"
 			reload_router
+			remove_nft
+			forget_authorized
+			rm -f "${RUN_DIR:?}/dns.conf"
 			sync_service
 			log "switched off"
 			result ok
 		else
 			ecm_restore
 			rm -f "$(APPLIED)"
-			if web_running || library_running; then sync_service; fi
+			if web_running || library_running || dns_running; then sync_service; fi
 		fi
 	fi
 	return 0
@@ -609,10 +703,310 @@ do_status() {
 		"$(json_str "$SSID")" "$(json_str "$IPADDR")" "$(json_str "${PREFIX:+$PREFIX.0/24}")" "$radios"
 	printf '"web":%s,"web_port":%s,"hub_name":%s,"lan_ip":%s,' \
 		"$(web_running && echo true || echo false)" "$WEB_PORT" "$(json_str "$HUB_NAME")" "$(json_str "$(uci -q get network.lan.ipaddr)")"
+	printf '"mode":%s,"dns":%s,"connected":%s,"allowed_addresses":%s,"refused":%s,"nftset":%s,' \
+		"$(json_str "$( [ "$on" = 1 ] && applied_get mode || echo "$MODE")")" "$(dns_running && echo true || echo false)" \
+		"$(authorized_count)" "$(json_num "$(nft list set inet fw4 commshub_allow 2>/dev/null | grep -o 'expires' | wc -l)")" \
+		"$(refused_json)" "$(has_nftset && echo true || echo false)"
 	printf '"library":%s,' "$(library_json)"
 	printf '"stations":%s,"leases":%s,"accel_paused":%s,"since":%s,"result_at":%s,"problem":%s}\n' \
 		"$(json_num "$( [ "$on" = 1 ] && stations)")" "$(json_num "$( [ "$on" = 1 ] && leases || echo 0)")" \
 		"$(ecm_paused && echo true || echo false)" "$(json_num "$(applied_get at)")" "$(json_num "$at")" "$(json_str "$reason")"
+}
+
+# ------------------------------------------------------------ DNS and modes
+
+# Hey Neighbor has its own DNS server: a dnsmasq instance of the service
+# (see /etc/init.d/commshub) on port 5354 of the hub's address, which the
+# firewall gives every DNS query from the open network (port 53, to any
+# address). The household's dnsmasq is not touched.
+#   Prepared mode: only the hub's own names and the phones' check names
+#     resolve (to the hub); everything else "does not exist", at once.
+#   Emergency mode: also the allowlist (core tier, mail tier, the
+#     operator's extra names), forwarded to the household's dnsmasq; every
+#     address returned lands in the firewall set commshub_allow, and a
+#     device that tapped Connect (set commshub_authorized, 12 hours) may
+#     reach those addresses on the plan's ports. Names refused are counted
+#     for the Overview.
+# Switching modes rewrites these files and reloads the firewall and this
+# DNS server only: Wi-Fi is never restarted for it.
+DNS_PORT=5354
+# The DNS server drops to the unprivileged user "nobody" once started (it
+# keeps the capability to add to the firewall's sets): its pid and log go
+# in a folder of their own that it may write.
+DNS_DIR=${COMMSHUB_DNS_DIR:-/var/run/commshub-dns}
+NFT_DIR=$STATE_DIR/nft
+ALLOW_DIR=${COMMSHUB_ALLOW_DIR:-/usr/share/commshub/allow}
+UPSTREAM=${COMMSHUB_DNS_UPSTREAM:-127.0.0.1#53}
+CONNECT_SECONDS=43200
+# Names phones and computers ask to find out whether they are online. They
+# always resolve to the hub, which answers them (see cgi_portal).
+CHECK_NAMES='captive.apple.com www.appleiphonecell.com www.itools.info www.ibook.info www.airport.us www.thinkdifferent.us
+connectivitycheck.gstatic.com connectivitycheck.android.com clients1.google.com clients3.google.com
+www.msftconnecttest.com ipv6.msftconnecttest.com www.msftncsi.com detectportal.firefox.com'
+# Names that would carry a device's traffic around the hub's DNS (Apple's
+# Private Relay, Firefox's DNS-over-HTTPS canary): never resolved.
+NEVER_NAMES='mask.icloud.com mask-h2.icloud.com use-application-dns.net'
+
+# A DNS name: lower-case letters, digits, hyphens, at least one dot.
+# (OpenWrt's busybox tr has no [:upper:]/[:lower:] classes: it maps their
+# letters literally, "pub" became "wlb". Use ranges.)
+# shellcheck disable=SC2018,SC2019
+clean_domain() {
+	printf '%s\n' "$1" | tr 'A-Z' 'a-z' | grep -E '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$' | head -n 1
+}
+
+# The names Emergency mode allows: the tiers' files, then the extra names.
+allowed_names() {
+	local f n
+	for f in "$ALLOW_DIR/core.list" $( [ "$TIER_MAIL" = 1 ] && echo "$ALLOW_DIR/mail.list"); do
+		[ -r "$f" ] && sed 's/#.*//' "$f"
+	done | while read -r n; do clean_domain "$n"; done
+	for n in $ALLOW_EXTRA; do clean_domain "$n"; done
+}
+
+dns_running() { pgrep -f "dnsmasq .*-C $RUN_DIR/dns.conf" >/dev/null 2>&1; }
+
+# The DNS server's config (in RAM). Prints "changed" when it did.
+write_dns() {
+	local f="$RUN_DIR/dns.conf" n
+	mkdir -p "$RUN_DIR" "$DNS_DIR" && chown nobody "$DNS_DIR" 2>/dev/null
+	{
+		printf 'port=%s\nlisten-address=%s\nbind-dynamic\n' "$DNS_PORT" "$IPADDR"
+		printf '%s\n' no-resolv no-hosts no-poll domain-needed bogus-priv stop-dns-rebind filter-AAAA cache-size=1000
+		printf 'pid-file=%s\n' "$DNS_DIR/dns.pid"
+		printf 'address=/#/\n'
+		printf 'address=/%s/%s\n' "$HUB_NAME" "$IPADDR"
+		for n in $CHECK_NAMES; do printf 'address=/%s/%s\n' "$n" "$IPADDR"; done
+		for n in $NEVER_NAMES; do printf 'address=/%s/\n' "$n"; done
+		if [ "$MODE" = emergency ]; then
+			allowed_names | sort -u | while read -r n; do
+				printf 'server=/%s/%s\nnftset=/%s/4#inet#fw4#commshub_allow\n' "$n" "$UPSTREAM" "$n"
+			done
+			printf 'log-queries\nlog-facility=%s\n' "$DNS_DIR/dns.log"
+		fi
+	} > "$f.new" || return 1
+	if [ -s "$f" ] && [ "$(md5sum < "$f")" = "$(md5sum < "$f.new")" ]; then
+		rm -f "${RUN_DIR:?}/dns.conf.new"
+	else
+		mv "$f.new" "$f" && echo changed
+	fi
+}
+
+# The firewall's part (included by fw4 through the commshub_nft_*
+# sections): the two sets, and in Emergency mode the rules that open the
+# way out. Prints "changed" when a file changed.
+write_nft() {
+	local changed='' f
+	mkdir -p "$NFT_DIR"
+	{
+		echo '# Comms Hub: written by /usr/bin/commshub while the hub is on.'
+		echo "set commshub_allow { type ipv4_addr; flags timeout; timeout 6h; }"
+		echo "set commshub_authorized { type ipv4_addr; flags timeout; timeout ${CONNECT_SECONDS}s; }"
+	} > "$NFT_DIR/sets.nft.new"
+	{
+		echo '# Comms Hub: the way out from the open network (Emergency mode only).'
+		if [ "$MODE" = emergency ]; then
+			echo 'ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8, 224.0.0.0/3 } counter reject comment "Comms Hub: no private or local addresses"'
+			echo 'ip saddr @commshub_authorized ip daddr @commshub_allow tcp dport { 80, 443, 465, 587, 993, 995, 5222, 5223, 5228-5230 } counter accept comment "Comms Hub: allowed services (TCP)"'
+			echo 'ip saddr @commshub_authorized ip daddr @commshub_allow udp dport { 443, 500, 3478-3481, 4500 } counter accept comment "Comms Hub: allowed services (UDP)"'
+			echo 'ip saddr @commshub_authorized ip daddr @commshub_allow meta l4proto esp counter accept comment "Comms Hub: Wi-Fi calling (ESP)"'
+		fi
+	} > "$NFT_DIR/forward.nft.new"
+	{
+		echo '# Comms Hub: web requests that are not sent to the welcome page.'
+		if [ "$MODE" = emergency ]; then
+			# A connected device's plain-HTTP requests to allowed sites go
+			# out; the hub's own address still goes to the page.
+			echo "ip saddr @commshub_authorized ip daddr != $IPADDR tcp dport 80 accept comment \"Comms Hub: connected devices browse allowed sites\""
+		fi
+	} > "$NFT_DIR/nat.nft.new"
+	for f in sets forward nat; do
+		if [ -s "$NFT_DIR/$f.nft" ] && [ "$(md5sum < "$NFT_DIR/$f.nft")" = "$(md5sum < "$NFT_DIR/$f.nft.new")" ]; then
+			rm -f "${NFT_DIR:?}/$f.nft.new"
+		else
+			mv "$NFT_DIR/$f.nft.new" "$NFT_DIR/$f.nft" && changed=1
+		fi
+	done
+	[ -n "$changed" ] && echo changed
+	return 0
+}
+
+remove_nft() { rm -f "${NFT_DIR:?}/sets.nft" "${NFT_DIR:?}/forward.nft" "${NFT_DIR:?}/nat.nft"; }
+
+# ----------------------------------------------------------------- Connect
+
+# Connected devices, kept in RAM as "ip expiry" lines as well as in the
+# firewall set: a firewall reload (by any program) empties the set, and
+# the daemon puts them back each minute.
+AUTH_FILE() { echo "$RUN_DIR/authorized"; }
+# An address in the hub's own range (where Connect may come from).
+in_hub_range() {
+	[ -n "$PREFIX" ] || return 1
+	case $1 in "$PREFIX".*) ;; *) return 1 ;; esac
+	case ${1#"$PREFIX".} in ''|*[!0-9]*|????*) return 1 ;; esac
+}
+nft_authorized() { nft get element inet fw4 commshub_authorized "{ $1 }" >/dev/null 2>&1; }
+
+authorize() { # $1=ip
+	local now exp
+	now=$(date +%s); exp=$(( now + CONNECT_SECONDS ))
+	nft delete element inet fw4 commshub_authorized "{ $1 }" >/dev/null 2>&1
+	nft add element inet fw4 commshub_authorized "{ $1 timeout ${CONNECT_SECONDS}s }" >/dev/null 2>&1 || return 1
+	mkdir -p "$RUN_DIR"
+	{ grep -v "^$1 " "$(AUTH_FILE)" 2>/dev/null; echo "$1 $exp"; } > "$(AUTH_FILE).new" && mv "$(AUTH_FILE).new" "$(AUTH_FILE)"
+}
+
+# Put back connected devices a firewall reload dropped; forget expired ones.
+restore_authorized() {
+	local now ip exp
+	[ -s "$(AUTH_FILE)" ] || return 0
+	now=$(date +%s)
+	while read -r ip exp; do
+		[ "$exp" -gt "$now" ] 2>/dev/null || continue
+		echo "$ip $exp"
+		nft_authorized "$ip" || nft add element inet fw4 commshub_authorized "{ $ip timeout $(( exp - now ))s }" >/dev/null 2>&1
+	done < "$(AUTH_FILE)" > "$(AUTH_FILE).new"
+	mv "$(AUTH_FILE).new" "$(AUTH_FILE)"
+}
+
+authorized_count() {
+	local now
+	now=$(date +%s)
+	awk -v n="$now" '$2 > n { c++ } END { print c + 0 }' "$(AUTH_FILE)" 2>/dev/null || echo 0
+}
+
+forget_authorized() {
+	rm -f "${RUN_DIR:?}/authorized"
+	nft flush set inet fw4 commshub_authorized >/dev/null 2>&1
+	return 0
+}
+
+# Names the DNS server refused in Emergency mode, counted, most first (for
+# the Overview's "allow" list; the names never resolved on purpose are left
+# out). The log is in RAM and moved aside each minute. (busybox sort
+# ignores -k2,2nr's flags: sort the count as the first field.)
+collect_refused() {
+	local log="$DNS_DIR/dns.log" pid
+	[ -s "$log" ] || return 0
+	mv "$log" "$log.1"
+	read -r pid 2>/dev/null < "$DNS_DIR/dns.pid" && kill -USR2 "$pid" 2>/dev/null
+	{
+		cat "$RUN_DIR/refused" 2>/dev/null
+		sed -n 's/.* config \([^ ]*\) is NXDOMAIN$/\1 1/p' "$log.1"
+	} | awk -v never=" $NEVER_NAMES " '{ c[$1] += $2 } END { for (n in c) if (index(never, " " n " ") == 0) print c[n], n }' |
+		sort -rn | awk '{ print $2, $1 }' | head -n 200 > "$RUN_DIR/refused.new"
+	mv "$RUN_DIR/refused.new" "$RUN_DIR/refused"
+	rm -f "${DNS_DIR:?}/dns.log.1"
+}
+
+refused_json() {
+	local n c sep=''
+	printf '['
+	[ -s "$RUN_DIR/refused" ] && head -n 20 "$RUN_DIR/refused" | while read -r n c; do
+		n=$(clean_domain "$n")
+		[ -n "$n" ] || continue
+		printf '%s{"name":%s,"count":%s}' "$sep" "$(json_str "$n")" "$(json_num "$c")"
+		sep=,
+	done
+	printf ']'
+}
+
+# Add a name to the extra names allowed in Emergency mode.
+do_allow() {
+	local n
+	n=$(clean_domain "$1")
+	[ -n "$n" ] || { echo '{"ok":false}'; return 1; }
+	load_config
+	case " $ALLOW_EXTRA " in *" $n "*) echo '{"ok":true}'; return 0 ;; esac
+	uci -q set "$CONFIG.main.allow_extra=$(echo "$ALLOW_EXTRA $n" | sed 's/^ *//')" && uci -q commit "$CONFIG"
+	grep -v "^$n " "$RUN_DIR/refused" > "$RUN_DIR/refused.new" 2>/dev/null; mv "$RUN_DIR/refused.new" "$RUN_DIR/refused" 2>/dev/null
+	do_apply '' >/dev/null 2>&1
+	echo '{"ok":true}'
+}
+
+do_mode() { # emergency on|off
+	local m=prepared
+	[ "$1" = on ] && m=emergency
+	if ! uci -q set "$CONFIG.main.mode=$m" || ! uci -q commit "$CONFIG"; then echo '{"ok":false}'; return 1; fi
+	if [ "${COMMSHUB_FOREGROUND:-}" = 1 ]; then
+		do_apply
+	else
+		rm -f "${RUN_DIR:?}/busy"
+		start-stop-daemon -S -b -m -p "$RUN_DIR/busy" -x /usr/bin/commshub -- apply
+	fi
+	echo '{"ok":true}'
+}
+
+# ----------------------------------------------------------- the web CGIs
+
+http_head() { printf 'Status: %s\r\nCache-Control: no-store\r\nContent-Type: %s\r\n\r\n' "$1" "${2:-text/html; charset=utf-8}"; }
+
+# Every address on the web server but the page itself. A connected device
+# in Emergency mode gets the answers that say "online" to its operating
+# system; anyone else is sent to the page, which phones show as a sign-in.
+cgi_portal() {
+	local ip=${REMOTE_ADDR:-} host path
+	# shellcheck disable=SC2018,SC2019 # busybox tr: ranges, not classes
+	host=$(printf '%s' "${HTTP_HOST:-}" | tr 'A-Z' 'a-z' | cut -d: -f1)
+	path=${REQUEST_URI:-/}
+	load_config
+	if [ "$MODE" = emergency ] && in_hub_range "$ip" && nft_authorized "$ip"; then
+		case "$host$path" in
+			*/generate_204*|*/gen_204*) http_head '204 No Content' text/plain; return ;;
+			captive.apple.com/*|*/hotspot-detect.html*|*/library/test/success.html*)
+				http_head '200 OK'; printf '<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>\n'; return ;;
+			*/connecttest.txt*) http_head '200 OK' text/plain; printf 'Microsoft Connect Test'; return ;;
+			*/ncsi.txt*) http_head '200 OK' text/plain; printf 'Microsoft NCSI'; return ;;
+			*/success.txt*) http_head '200 OK' text/plain; printf 'success\n'; return ;;
+			*/canonical.html*) http_head '200 OK'; printf '<meta http-equiv="refresh" content="0;url=https://support.mozilla.org/kb/captive-portal"/>'; return ;;
+		esac
+	fi
+	printf 'Status: 302 Found\r\nLocation: http://%s/\r\nCache-Control: no-store\r\nContent-Type: text/plain\r\n\r\nHey Neighbor: http://%s/\n' "$IPADDR" "$IPADDR"
+}
+
+# The welcome page's Connect button (Emergency mode).
+cgi_connect() {
+	local ip=${REMOTE_ADDR:-}
+	load_config
+	if [ "$MODE" != emergency ] || ! in_hub_range "$ip"; then
+		printf 'Status: 302 Found\r\nLocation: http://%s/\r\n\r\n' "$IPADDR"
+		return
+	fi
+	if authorize "$ip"; then
+		http_head '200 OK'
+		cat "$WWW/connected.html" 2>/dev/null
+		log "connected: $ip"
+	else
+		http_head '503 Service Unavailable'
+		printf '<p>Connecting did not work. Please try again in a minute.</p><p><a href="http://%s/">Back</a></p>\n' "$IPADDR"
+	fi
+}
+
+has_nftset() { dnsmasq --version 2>/dev/null | grep -q ' nftset'; }
+
+# While the hub is on: bring the firewall's files, the DNS server and the
+# page in line with the mode. Restarts the firewall only when its files
+# changed, the DNS server only when its config did; never Wi-Fi. In
+# Emergency mode, also puts back connected devices and counts refused names.
+apply_mode() {
+	local fw dns before
+	before=$(applied_get mode)
+	fw=$(write_nft); dns=$(write_dns)
+	if [ -n "$fw" ] && [ "${COMMSHUB_NO_RELOAD:-}" != 1 ] && [ ! -e "$RUN_DIR/no-reload" ]; then
+		/etc/init.d/firewall reload >/dev/null 2>&1
+	fi
+	[ -n "$dns" ] && sync_service
+	if [ "$MODE" = emergency ]; then
+		restore_authorized
+		collect_refused
+	elif [ "$before" = emergency ]; then
+		forget_authorized
+	fi
+	if [ "$before" != "$MODE" ]; then
+		applied_set mode "$MODE"
+		log "mode: $MODE"
+		result ok
+	fi
 }
 
 # ------------------------------------------------------------------ library
@@ -865,6 +1259,13 @@ case "$1" in
 		;;
 	status) do_status ;;
 	page) load_config; write_page ;;
+	emergency)
+		case "$2" in on|off) do_mode "$2" ;; *) echo "usage: commshub emergency on|off" >&2; exit 2 ;; esac
+		;;
+	allow) do_allow "$2" ;;
+	cgi-portal) cgi_portal ;;
+	cgi-connect) cgi_connect ;;
+	dns-conf) load_config; write_dns >/dev/null ;;
 	library)
 		case "$2" in
 			reader) lib_start do_reader ;;
@@ -884,7 +1285,7 @@ case "$1" in
 		;;
 	daemon) do_daemon ;;
 	*)
-		echo "usage: commshub on|off|apply|revert|status|page|library [reader|fetch NAME|remove NAME]|daemon" >&2
+		echo "usage: commshub on|off|apply|revert|status|emergency on|off|allow NAME|page|library [reader|fetch NAME|remove NAME]|daemon" >&2
 		exit 2
 		;;
 esac

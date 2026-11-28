@@ -20,6 +20,8 @@
 
 var callStatus = rpc.declare({ object: 'luci.commshub', method: 'status', expect: { '': {} } });
 var callSwitch = rpc.declare({ object: 'luci.commshub', method: 'switch', params: [ 'on' ], expect: { '': {} } });
+var callEmergency = rpc.declare({ object: 'luci.commshub', method: 'emergency', params: [ 'on' ], expect: { '': {} } });
+var callAllowName = rpc.declare({ object: 'luci.commshub', method: 'allow_name', params: [ 'name' ], expect: { '': {} } });
 var callInstallReader = rpc.declare({ object: 'luci.commshub', method: 'install_reader', expect: { '': {} } });
 var callFetchArchive = rpc.declare({ object: 'luci.commshub', method: 'fetch_archive', params: [ 'name' ], expect: { '': {} } });
 var callRemoveArchive = rpc.declare({ object: 'luci.commshub', method: 'remove_archive', params: [ 'name' ], expect: { '': {} } });
@@ -60,9 +62,15 @@ function schema() {
 		{ key: 'welcome_operator', type: 'text', kind: 'line', optional: true, def: '', label: _('Who runs this hub'),
 		  placeholder: _('the Garcias at 14 Maple'), desc: _('Shown on the welcome page: "a neighborhood preparedness hub, run by …". Leave empty to leave it out.') },
 		{ key: 'welcome_note', type: 'text', kind: 'line', optional: true, def: '', label: _('Note on the welcome page'),
-		  placeholder: _('Knock at the blue door if you need a hand.'), desc: _('One short line.') }
+		  placeholder: _('Knock at the blue door if you need a hand.'), desc: _('One short line.') },
+		{ key: 'tier_mail', type: 'flag', def: '1', label: _('Emergency mode: allow mail apps'),
+		  desc: _('Gmail, Outlook, Yahoo and iCloud mail in mail apps. Texting, Wi-Fi calling, messaging apps and official sites are always allowed.') },
+		{ key: 'allow_extra', type: 'text', kind: 'domains', optional: true, def: '', label: _('Emergency mode: also allow'),
+		  placeholder: _('county.example.gov utility.example.com'), desc: _('More names, separated by spaces (each also allows its subdomains). The Overview lists names phones asked for that were refused, with a button to allow each.') }
 	];
 }
+
+var DOMAIN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 /* The checks the panel module and the backend make too. */
 var KINDS = {
@@ -76,6 +84,11 @@ var KINDS = {
 		if (unescape(encodeURIComponent(v)).length > 300) return _('Too long: keep it to a short line (300 bytes; accented letters and emoji take more than one).');
 		if (/[\x00-\x1f\x7f]/.test(v)) return _('No control characters.');
 		return true;
+	},
+	domains: function(v) {
+		if (unescape(encodeURIComponent(v)).length > 2000) return _('Too long.');
+		var bad = v.trim().split(/\s+/).filter(function(d) { return d && !DOMAIN.test(d.toLowerCase()); });
+		return bad.length ? _('Not a name: %s').format(bad.join(' ')) : true;
 	},
 	ipaddr: function(v) {
 		var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v);
@@ -101,7 +114,8 @@ function reasonText(r) {
 	var known = {
 		bad_ipaddr: _('The router address in Settings is not a private address ending in .1.'),
 		no_radio: _('No Wi-Fi radio to use: turn on 2.4 GHz or 5 GHz in Settings (and in the router\'s Wi-Fi settings).'),
-		commit: _('The router\'s settings could not be saved.')
+		commit: _('The router\'s settings could not be saved.'),
+		no_nftset: _('Emergency mode needs the full version of the router\'s DNS server (dnsmasq-full); the hub stays in Prepared mode.')
 	};
 	return known[r] || _('Something went wrong (%s).').format(r);
 }
@@ -126,6 +140,9 @@ function when(ts) {
 return baseclass.extend({
 	callStatus: callStatus,
 	callSwitch: callSwitch,
+	callEmergency: callEmergency,
+	callAllowName: callAllowName,
+	isDomain: function(d) { return DOMAIN.test(String(d || '')); },
 	callInstallReader: callInstallReader,
 	callFetchArchive: callFetchArchive,
 	callRemoveArchive: callRemoveArchive,

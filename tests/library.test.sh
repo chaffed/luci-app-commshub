@@ -119,7 +119,7 @@ check "! commshub library ready" "hub off: the library is not served"
 commshub on >/dev/null
 check "commshub library ready && [ \"\$(commshub library files)\" = \$D/library/ready.gov_en_all.zim ]" "hub on: ready, with the archive"
 check "[ \"\$(uci -q get firewall.commshub_library.dest_port)\" = 8481 ]" "the open network may reach the library'"'"'s port"
-check "grep -q \"<h2>Read offline</h2>\" /var/run/commshub/www/index.html && grep -qF \"href=\\\"http://192.168.20.1:8481/content/ready.gov_en_all\\\"\" /var/run/commshub/www/index.html" "the welcome page links to it"
+check "grep -q \"Read offline</h2>\" /var/run/commshub/www/index.html && grep -qF \"href=\\\"http://192.168.20.1:8481/content/ready.gov_en_all\\\"\" /var/run/commshub/www/index.html" "the welcome page links to it"
 # The real reader, run the way the service runs it.
 $D/bin/kiwix-serve --port=8481 --blockexternal --nodatealiases --skipInvalid --ipConnectionLimit=8 --threads=2 $(commshub library files) >/tmp/kiwix.log 2>&1 &
 K=$!

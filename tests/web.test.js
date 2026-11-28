@@ -54,11 +54,29 @@ function fetchRaw(url, host) {
 			var body = '';
 			res.setEncoding('utf8');
 			res.on('data', function(c) { body += c; });
-			res.on('end', function() { resolve({ status: res.statusCode, location: res.headers.location || '', body: body }); });
+			res.on('end', function() { resolve({ status: res.statusCode, location: res.headers.location || '', type: res.headers['content-type'] || '', body: body }); });
 		}).on('error', reject);
 	});
 }
 var SNAP = 'for c in network wireless dhcp firewall; do uci export $c; done | md5sum';
+
+/* The welcome page as a phone sees it, light and dark: the pictures
+ * must load (naturalWidth > 0), not fall through to the portal. */
+async function shootWelcome(browser, url, name) {
+	var loaded = true;
+	for (var scheme of [ 'light', 'dark' ]) {
+		var ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, colorScheme: scheme });
+		var p = await ctx.newPage();
+		await p.goto(url, { waitUntil: 'load' });
+		loaded = loaded && await p.evaluate(function() {
+			var im = Array.prototype.slice.call(document.images);
+			return im.length >= 3 && im.every(function(i) { return i.complete && i.naturalWidth > 0; });
+		});
+		await p.screenshot({ path: path.join(SHOTS, 'welcome-' + name + '-' + scheme + '.png'), fullPage: true });
+		await ctx.close();
+	}
+	return loaded;
+}
 
 async function waitFor(fn, ms) {
 	for (var t = 0; t < ms; t += 250) { if (await fn()) return true; await sleep(250); }
@@ -157,6 +175,9 @@ async function waitFor(fn, ms) {
 		ok(welcome.body.indexOf('href="http://192.168.20.1:8481/content/ready.gov_en_all"') >= 0, 'the welcome page links to the library');
 		await page.waitForSelector('text=Neighbors can read it now', { timeout: 15000 });
 		ok(true, 'LuCI Overview: says neighbors can read the library now');
+		var pic = await fetchRaw(HUB + '/art/day.png', '192.168.20.1');
+		ok(pic.status === 200 && pic.type.indexOf('image/png') === 0, 'the page server serves the pictures as PNG (' + pic.status + ' ' + pic.type + ')');
+		ok(await shootWelcome(browser, HUB + '/', 'prepared'), 'the welcome page in Prepared mode shows the day picture and icons, light and dark');
 
 		/* Emergency mode: no Wi-Fi restart, so no Wi-Fi warning. */
 		var radios = router('for c in network wireless; do uci export $c; done | md5sum');
@@ -169,6 +190,7 @@ async function waitFor(fn, ms) {
 			'LuCI: Emergency mode is on, and the network and Wi-Fi configs are untouched');
 		ok(await waitFor(async function() { return (await fetchRaw(HUB + '/', '192.168.20.1')).body.indexOf('action="/cgi-bin/connect"') >= 0; }, 15000),
 			'the welcome page now has the Connect button');
+		ok(await shootWelcome(browser, HUB + '/', 'emergency'), 'the welcome page in Emergency mode shows the evening picture and icons, light and dark');
 		router('printf "youtube.com 9\\nexample-county.gov 2\\n" > /var/run/commshub/refused');
 		await page.waitForSelector('#commshub-refused >> text=example-county.gov', { timeout: 15000 });
 		await page.click('button[data-allow="example-county.gov"]');

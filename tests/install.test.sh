@@ -30,9 +30,10 @@ sh /tests/fixtures/gl-router.sh /tmp/ecm
 export COMMSHUB_ECM_DIR=/tmp/ecm COMMSHUB_NO_RELOAD=1 COMMSHUB_FOREGROUND=1
 snap() { for c in network wireless dhcp firewall; do uci export $c; done | md5sum; }
 BEFORE=$(snap)
-opkg update >/dev/null 2>&1 || { echo "FAIL opkg update (no network?)"; exit 1; }
+. /tests/openwrt/retry.sh
+retry opkg update >/dev/null 2>&1 || { echo "FAIL opkg update (no network?)"; exit 1; }
 
-opkg install "$this" >/tmp/install.log 2>&1 || { cat /tmp/install.log; echo "FAIL the package does not install"; exit 1; }
+retry opkg install "$this" >/tmp/install.log 2>&1 || { cat /tmp/install.log; echo "FAIL the package does not install"; exit 1; }
 check "opkg list-installed | grep -q \"^luci-app-commshub - ${VERSION}-r${RELEASE}\$\"" "clean install: ${VERSION}-r${RELEASE} installs with its dependencies"
 check "[ \"\$(commshub status | jsonfilter -e @.version)\" = \"$VERSION\" ]" "clean install: the program says it is $VERSION"
 check "[ \"\$(commshub status | jsonfilter -e @.on)\" = false ]" "clean install: the hub is off"

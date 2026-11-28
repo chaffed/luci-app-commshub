@@ -71,7 +71,7 @@ cp -R /pkg/root/. /
 chmod 755 /usr/bin/commshub
 sh /tests/fixtures/gl-router.sh /tmp/ecm
 mkdir -p /var/state; touch /var/state/dnsmasqsec
-opkg update >/dev/null 2>&1; opkg install curl >/dev/null 2>&1 || true
+. /tests/openwrt/retry.sh; retry opkg update >/dev/null 2>&1; retry opkg install curl >/dev/null 2>&1 || true
 export COMMSHUB_ECM_DIR=/tmp/ecm COMMSHUB_NO_RELOAD=1 COMMSHUB_FOREGROUND=1 COMMSHUB_ARCH=x86_64
 export COMMSHUB_KIWIX_RELEASES=$H/release/kiwix-tools COMMSHUB_KIWIX_CATALOG=$H/good
 lib() { commshub library | jsonfilter -e "$1"; }

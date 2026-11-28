@@ -145,7 +145,8 @@ set -u
 fail=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=$((fail + 1)); }
-apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq nftables iproute2 curl python3 >/dev/null 2>&1 || { echo "FAIL apt"; exit 1; }
+apt_ok=""; for _t in 1 2 3 4 5; do apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq nftables iproute2 curl python3 >/dev/null 2>&1 && apt_ok=1 && break; sleep 10; done
+[ -n "$apt_ok" ] || { echo "FAIL apt"; exit 1; }
 # phone (192.168.20.50) -- router (192.168.20.1 | 10.9.0.1) -- server (10.9.0.2)
 ip netns add phone; ip netns add server
 ip link add vph type veth peer name eth0 netns phone

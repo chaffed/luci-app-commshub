@@ -36,7 +36,7 @@
 # shellcheck shell=dash
 
 CONFIG=commshub
-VERSION=0.7.0   # the package's PKG_VERSION
+VERSION=0.7.1   # the package's PKG_VERSION
 STATE_DIR=${COMMSHUB_STATE_DIR:-/etc/commshub}
 RUN_DIR=${COMMSHUB_RUN_DIR:-/var/run/commshub}
 ECM_DIR=${COMMSHUB_ECM_DIR:-/sys/kernel/debug/ecm}
@@ -129,7 +129,7 @@ load_config() {
 	STRICT_UP=$(num_in "$(uci -q get "$CONFIG.main.strict_up_kbps")" 32 16 100000)
 	BUDGET_MB=$(num_in "$(uci -q get "$CONFIG.main.budget_mb")" 3000 0 1000000)
 	SOCIAL_MINUTES=$(num_in "$(uci -q get "$CONFIG.main.social_minutes")" 30 5 180)
-	SOCIAL_KBPS=$(num_in "$(uci -q get "$CONFIG.main.social_kbps")" 96 16 100000)
+	SOCIAL_KBPS=$(num_in "$(uci -q get "$CONFIG.main.social_kbps")" 256 16 100000)
 	# The information page's sources; a value that is not well formed is
 	# treated as not set.
 	NWS_ZONE=$(uci -q get "$CONFIG.main.nws_zone" | grep -E '^[A-Z]{2}[CZ][0-9]{3}$')
@@ -1647,7 +1647,7 @@ social_html() {
 	local u
 	social_open || return 0
 	u=$(social_until)
-	printf '<div class="box ok"><strong>Facebook, Messenger and X are open until %s.</strong> Text loads; pictures load slowly and video won&#39;t. Please keep it short so the connection lasts for everyone.</div>\n' "$(date -d "@$u" '+%H:%M' 2>/dev/null)"
+	printf '<div class="box ok"><strong>Facebook, Messenger and X are open until %s.</strong> It is slow: pictures take a while and video won&#39;t play. The Facebook Lite app works best. Please keep it short so the connection lasts for everyone.</div>\n' "$(date -d "@$u" '+%H:%M' 2>/dev/null)"
 }
 
 social_json() {

@@ -1,5 +1,5 @@
 # Comms Hub, Emergency mode: the social tier, open only in timed windows
-# the operator opens (and capped tighter). One name per line; each also
+# the operator opens (and capped, never faster than the everyday cap). One name per line; each also
 # allows its subdomains. Separate video hosts are in social-block.list.
 
 # Facebook and Messenger

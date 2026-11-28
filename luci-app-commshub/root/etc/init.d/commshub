@@ -37,6 +37,16 @@ start_service() {
 			-E /cgi-bin/portal -I index.html -S -D -n 10 -N 60 -T 10
 		procd_set_param respawn 3600 5 0
 		procd_close_instance
+
+		# The open network's own DNS server (port 5354; the firewall sends
+		# it every DNS query from the network). Restarted when its config
+		# changes (the mode, the allowlist).
+		[ -s /var/run/commshub/dns.conf ] || /usr/bin/commshub dns-conf >/dev/null 2>&1
+		procd_open_instance dns
+		procd_set_param command /usr/sbin/dnsmasq -k -C /var/run/commshub/dns.conf
+		procd_set_param file /var/run/commshub/dns.conf
+		procd_set_param respawn 3600 5 0
+		procd_close_instance
 	fi
 
 	# The offline library: while the hub is on and the USB drive holds the

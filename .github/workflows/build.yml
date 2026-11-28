@@ -49,6 +49,9 @@ jobs:
       - name: Switching on and off on a stand-in GL-BE9300 (OpenWrt 23.05 container)
         run: sh tests/backend.test.sh
 
+      - name: Prepared and Emergency modes (real dnsmasq-full and nftables)
+        run: sh tests/emergency.test.sh
+
       - name: The offline library (real kiwix-serve against a stand-in for Kiwix's servers)
         run: sh tests/library.test.sh
 

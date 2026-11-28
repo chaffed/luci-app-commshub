@@ -66,6 +66,39 @@ M.switch = function(params)
     return run_json({ want }, 20)
 end
 
+--[[
+    @method-name: emergency
+    @method-desc: Switch Emergency mode (filtered internet for devices that tap Connect) on or off. Changes only the firewall and DNS: Wi-Fi is not restarted. Returns at once.
+    @in bool on
+--]]
+M.emergency = function(params)
+    local on = type(params) == "table" and params.on
+    if on ~= true and on ~= false and on ~= 1 and on ~= 0 and on ~= "1" and on ~= "0" then
+        return { err_code = -1, err_msg = "say on or off", field = "on" }
+    end
+    return run_json({ "emergency", (on == true or on == 1 or on == "1") and "on" or "off" }, 20)
+end
+
+-- A DNS name: letters, digits, hyphens and dots, as the backend checks too.
+local function domain(v)
+    if type(v) ~= "string" or #v > 253 or not v:find("%.") then return false end
+    for label in (v .. "."):gmatch("([^.]*)%.") do
+        if #label < 1 or #label > 63 or not label:match("^[%w%-]+$") or label:match("^%-") or label:match("%-$") then return false end
+    end
+    return true
+end
+
+--[[
+    @method-name: allow_name
+    @method-desc: Add a name to those Emergency mode allows (also its subdomains).
+    @in string name
+--]]
+M.allow_name = function(params)
+    local n = type(params) == "table" and params.name
+    if not domain(n) then return { err_code = -1, err_msg = "not a name", field = "name" } end
+    return run_json({ "allow", n:lower() }, 30)
+end
+
 -- -------------------------------------------------------------- library --
 
 -- An archive's name: letters, digits and . _ - only (the backend also
@@ -134,6 +167,12 @@ local FIELDS = {
     radio_5g = { check = flag },
     welcome_operator = { check = line },
     welcome_note = { check = line },
+    tier_mail = { check = flag },
+    allow_extra = { check = function(v)
+        if #v > 2000 then return false end
+        for d in v:gmatch("%S+") do if not domain(d:lower()) then return false end end
+        return true
+    end },
 }
 M.FIELDS = FIELDS
 

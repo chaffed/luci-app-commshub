@@ -1,0 +1,38 @@
+# Comms Hub, Emergency mode: the core tier (always on).
+# One name per line; each also allows its subdomains. From the plan's
+# starter allowlist (chaffed/neighborhood-emergency-comms-hub). Verify with
+# real phones and tune with the Overview's list of refused names.
+
+# Wi-Fi calling: the carriers' gateways (SMS, voice, 911)
+pub.3gppnetwork.org
+
+# RCS / Google Messages
+jibe.google.com
+telephony.goog
+instantmessaging-pa.googleapis.com
+
+# Google sign-in and push (Android)
+accounts.google.com
+oauth2.googleapis.com
+www.googleapis.com
+android.googleapis.com
+android.clients.google.com
+fcm.googleapis.com
+mtalk.google.com
+# Android's own "is there internet" check over HTTPS
+www.google.com
+
+# Apple push and iMessage
+push.apple.com
+ess.apple.com
+
+# Messaging apps
+whatsapp.com
+whatsapp.net
+signal.org
+
+# Official information (US)
+weather.gov
+noaa.gov
+fema.gov
+ready.gov

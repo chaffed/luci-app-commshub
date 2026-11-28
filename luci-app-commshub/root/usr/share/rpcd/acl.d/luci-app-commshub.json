@@ -9,7 +9,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.commshub": [ "switch", "install_reader", "fetch_archive", "remove_archive" ]
+				"luci.commshub": [ "switch", "emergency", "allow_name", "install_reader", "fetch_archive", "remove_archive" ]
 			},
 			"uci": [ "commshub" ]
 		}

@@ -86,6 +86,11 @@ var lineCases = [ [ '', true ], [ 'the Garcias at 14 Maple', true ], [ 'x'.repea
 eq(lineCases.map(function(c) { return app.checkValue(byKey.welcome_note, c[0]) === true; }), lineCases.map(function(c) { return c[1]; }),
 	'the page accepts welcome lines of up to 300 bytes without control characters (empty is fine)');
 
+var domainCases = [ [ '', true ], [ 'county.example.gov', true ], [ 'a.example.org b.example.com', true ], [ 'County.Example.GOV', true ],
+	[ 'localhost', false ], [ 'x;reboot.com', false ], [ '-bad.example', false ], [ 'a..b', false ], [ '$(id).example', false ] ];
+eq(domainCases.map(function(c) { return app.checkValue(byKey.allow_extra, c[0]) === true; }), domainCases.map(function(c) { return c[1]; }),
+	'the page accepts only DNS names (with a dot) in the extra allowed names');
+
 /* ------------------------------------------------------------ format */
 var bare = [];
 [ 'htdocs/luci-static/resources/commshub/common.js', 'htdocs/luci-static/resources/commshub/gl.js',

@@ -448,7 +448,7 @@ main{max-width:34em;margin:0 auto}h1{font-size:1.7em;margin:.2em 0 .1em;color:#8
 .call{border-color:#e7b4b4;background:#fff7f7}.when{color:#666;font-size:.9em;margin-top:-.2em}.old{color:#a33}.ok{border-color:#a9d3b5;background:#f3fbf5}small{color:#665c52}ul{padding-left:1.2em}li{margin:.2em 0}
 button{font:inherit;font-size:1.15em;font-weight:600;padding:12px 28px;border:0;border-radius:10px;background:#56661f;color:#fff;cursor:pointer}
 .hero{display:block;width:100%;height:auto;border-radius:12px;image-rendering:pixelated;margin:0 0 10px}
-.ic{width:40px;height:40px;padding:4px;margin-right:10px;border-radius:9px;background:#fbf3e2;box-shadow:0 0 0 1px #e2d6c3;vertical-align:middle}
+.row{display:flex;align-items:center}.ic{flex:none;width:40px;height:40px;padding:4px;margin-right:10px;border-radius:9px;background:#fbf3e2;box-shadow:0 0 0 1px #e2d6c3;vertical-align:middle}
 @media (prefers-color-scheme:dark){body{color:#ece6da;background:#141a26}h1{color:#f2b55e}h2{color:#c9d77a}a{color:#8fd0d8}.box{background:#1d2433;border-color:#33405a}.call{background:#2a1f20;border-color:#6b3b3b}.ok{background:#1d2a22;border-color:#3d6b4c}small{color:#b4ada2}.ic{box-shadow:none}}
 </style></head><body><main>
 HTML
@@ -574,7 +574,7 @@ latest_html() {
 		ts=$(echo "$line" | cut -d'|' -f2); src=$(echo "$line" | cut -d'|' -f3); text=$(echo "$line" | cut -d'|' -f4-)
 		printf '<div class="box"><small>%s%s</small><br>%s</div>\n' "$(hhmm "$ts")" "$( [ -n "$src" ] && printf ', %s' "$(html "$src")")" "$(html "$text")"
 	fi
-	printf '<p>%s<a href="http://%s/info.html"><strong>News and alerts</strong></a>: weather alerts, the forecast, evacuations, shelters, fires and roads.</p>\n' "$(icon news)" "$IPADDR"
+	printf '<p class="row">%s<span><a href="http://%s/info.html"><strong>News and alerts</strong></a>: weather alerts, the forecast, evacuations, shelters, fires and roads.</span></p>\n' "$(icon news)" "$IPADDR"
 }
 
 # --------------------------------------------------- hardware acceleration

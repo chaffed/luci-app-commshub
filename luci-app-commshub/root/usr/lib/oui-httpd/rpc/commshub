@@ -66,6 +66,46 @@ M.switch = function(params)
     return run_json({ want }, 20)
 end
 
+-- -------------------------------------------------------------- library --
+
+-- An archive's name: letters, digits and . _ - only (the backend also
+-- checks it is one the page offers).
+local function archive_name(params)
+    local n = type(params) == "table" and params.name
+    if type(n) ~= "string" or not n:match("^[%w%._%-]+$") or #n > 64 then return nil end
+    return n
+end
+
+--[[
+    @method-name: install_reader
+    @method-desc: Download Kiwix's reader onto the USB drive (about 20 MB, checked against a pinned SHA-256). Returns at once; get_status shows progress.
+--]]
+M.install_reader = function()
+    return run_json({ "library", "reader" }, 20)
+end
+
+--[[
+    @method-name: fetch_archive
+    @method-desc: Download an archive the page offers onto the USB drive, checked against Kiwix's SHA-256. Returns at once; get_status shows progress.
+    @in string name  e.g. ready.gov_en_all
+--]]
+M.fetch_archive = function(params)
+    local n = archive_name(params)
+    if not n then return { err_code = -1, err_msg = "unknown archive", field = "name" } end
+    return run_json({ "library", "fetch", n }, 20)
+end
+
+--[[
+    @method-name: remove_archive
+    @method-desc: Delete an archive from the USB drive.
+    @in string name
+--]]
+M.remove_archive = function(params)
+    local n = archive_name(params)
+    if not n then return { err_code = -1, err_msg = "unknown archive", field = "name" } end
+    return run_json({ "library", "remove", n }, 30)
+end
+
 -- ------------------------------------------------------------- settings --
 
 local function flag(v) return v == "0" or v == "1" end

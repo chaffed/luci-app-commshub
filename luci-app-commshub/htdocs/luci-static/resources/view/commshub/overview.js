@@ -49,14 +49,88 @@ return view.extend({
 		return E('div', {}, rows);
 	},
 
+	/* The offline library: Kiwix archives on the USB drive. */
+	renderLibrary: function(st, refresh) {
+		var self = this, lib = st.library || {}, rows = [], busy = !!lib.job;
+		var act = function(call, args, confirmText, button) {
+			var go = function() {
+				return call.apply(null, args).then(function(r) {
+					ui.hideModal();
+					if (r && r.busy) ui.addNotification(null, E('p', {}, [ _('Another library download is still running.') ]), 'warning');
+					return refresh();
+				}).catch(function(e) {
+					ui.hideModal();
+					ui.addNotification(null, E('p', {}, [ _('The library could not start that: %s').format(String(e.message || e)) ]), 'warning');
+				});
+			};
+			if (!confirmText) return ui.createHandlerFn(self, go);
+			return function() {
+				ui.showModal(confirmText[0], [
+					E('p', {}, [ confirmText[1] ]),
+					E('div', { 'class': 'right' }, [
+						E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
+						E('button', { 'class': 'cbi-button cbi-button-action', 'click': ui.createHandlerFn(self, go) }, [ button ])
+					])
+				]);
+			};
+		};
+
+		rows.push(E('h3', {}, [ _('Offline library') ]));
+		if (!lib.drive) {
+			rows.push(E('p', {}, [ _('Plug in a USB drive to keep a library (a copy of ready.gov and more) that neighbors can read without internet.') ]));
+			return E('div', { 'class': 'cbi-section', 'id': 'commshub-library' }, rows);
+		}
+		rows.push(E('p', { 'class': 'commshub-hint' }, [ _('On the USB drive at %s, %s free. Downloads use your home internet and are checked before use.').format(lib.drive, app.size((+lib.free_kb || 0) * 1024)) ]));
+
+		if (lib.job) {
+			var parts = String(lib.job).split(' '), what = parts[0] === 'reader' ? _('Installing the reader…') : '';
+			if (parts[0] === 'fetch') {
+				var a = (lib.archives || []).filter(function(x) { return x.name === parts[1]; })[0] || {}, total = +parts[2] || 0;
+				what = total ? _('Downloading %s (%s): %s of %s…').format(a.title || parts[1], a.lang || '', app.size(lib.done_bytes), app.size(total))
+					: _('Looking up %s…').format(a.title || parts[1]);
+			}
+			rows.push(E('p', {}, [ E('strong', {}, [ what ]) ]));
+		} else if (lib.problem) {
+			rows.push(E('p', { 'class': 'commshub-problem' }, [ app.libraryReason(lib.problem) ]));
+		}
+
+		if (!lib.reader)
+			rows.push(E('p', {}, [ E('button', { 'class': 'cbi-button cbi-button-action', 'id': 'commshub-reader', 'disabled': busy ? '' : null,
+				'click': act(app.callInstallReader, [], null) }, [ _('Install the reader (about 20 MB from kiwix.org)') ]) ]));
+
+		rows.push(E('table', { 'class': 'table' }, (lib.archives || []).map(function(a) {
+			var label = _('%s (%s)').format(a.title, a.lang);
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td' }, [ E('strong', {}, [ label ]) ]),
+				E('td', { 'class': 'td' }, [ a.installed ? _('On the drive: %s, %s').format(app.month(a.date), app.size(a.size)) : _('Not downloaded') ]),
+				E('td', { 'class': 'td' }, [ a.installed
+					? E('button', { 'class': 'cbi-button cbi-button-negative', 'data-archive': a.name, 'disabled': busy ? '' : null,
+						'click': act(app.callRemoveArchive, [ a.name ], [ _('Remove %s?').format(label), _('It is deleted from the USB drive. You can download it again later.') ], _('Remove')) }, [ _('Remove') ])
+					: E('button', { 'class': 'cbi-button cbi-button-action', 'data-archive': a.name, 'disabled': busy ? '' : null,
+						'click': act(app.callFetchArchive, [ a.name ], [ _('Download %s?').format(label),
+							_('About %s from kiwix.org over your home internet, onto the USB drive. It is checked before use; an interrupted download carries on where it stopped.').format(app.size(a.approx)) ], _('Download')) },
+						[ _('Download (about %s)').format(app.size(a.approx)) ]) ])
+			]);
+		})));
+
+		var any = (lib.archives || []).some(function(a) { return a.installed; });
+		if (lib.running)
+			rows.push(E('p', {}, [ _('Neighbors can read it now, linked from the welcome page. Preview from your home network: '),
+				E('a', { 'href': 'http://%s:%d/'.format(st.lan_ip, lib.port), 'target': '_blank', 'rel': 'noopener' }, [ 'http://%s:%d/'.format(st.lan_ip, lib.port) ]) ]));
+		else if (any && lib.reader)
+			rows.push(E('p', { 'class': 'commshub-hint' }, [ st.on ? _('Starting the library (within a minute)…') : _('The library is served while the hub is on.') ]));
+		return E('div', { 'class': 'cbi-section', 'id': 'commshub-library' }, rows);
+	},
+
 	render: function(st) {
-		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {});
+		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {}), libBox = E('div', {});
 		var current = st || {};
 
 		var draw = function(s) {
 			current = s || {};
 			box.replaceChildren(self.renderStatus(current));
 			btnBox.replaceChildren(self.renderButton(current, flip));
+			libBox.replaceChildren(self.renderLibrary(current, refresh));
 		};
 		var refresh = function() { return app.callStatus().then(draw); };
 
@@ -85,11 +159,13 @@ return view.extend({
 		};
 
 		btnBox.replaceChildren(this.renderButton(current, flip));
+		libBox.replaceChildren(this.renderLibrary(current, refresh));
 		poll.add(function() { return refresh().catch(function() {}); }, 5);
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, [ _('Comms Hub') ]),
-			E('div', { 'class': 'cbi-section' }, [ box, btnBox ])
+			E('div', { 'class': 'cbi-section' }, [ box, btnBox ]),
+			libBox
 		]);
 	},
 

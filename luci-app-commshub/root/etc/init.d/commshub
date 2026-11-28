@@ -38,6 +38,19 @@ start_service() {
 		procd_set_param respawn 3600 5 0
 		procd_close_instance
 	fi
+
+	# The offline library: while the hub is on and the USB drive holds the
+	# reader and at least one archive (see "commshub library ready").
+	if /usr/bin/commshub library ready; then
+		local kiwix
+		kiwix=$(/usr/bin/commshub library reader-path)
+		procd_open_instance library
+		# shellcheck disable=SC2046 # one archive path per word
+		procd_set_param command "$kiwix" --port=8481 --blockexternal --nodatealiases --skipInvalid \
+			--ipConnectionLimit=8 --threads=2 $(/usr/bin/commshub library files)
+		procd_set_param respawn 3600 5 5
+		procd_close_instance
+	fi
 }
 
 service_triggers() {

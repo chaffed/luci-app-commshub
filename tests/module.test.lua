@@ -58,5 +58,18 @@ ok(r.err_code == -1 and #SPAWNED == 3, "switch refuses anything but on or off")
 r = M.get_status()
 ok(r.ok == true and SPAWNED[4] == "/usr/bin/commshub status", "get_status runs the backend's status")
 
+SPAWNED = {}
+M.fetch_archive({ name = "ready.gov_en_all" }); M.remove_archive({ name = "ready.gov_en_all" }); M.install_reader({})
+ok(SPAWNED[1] == "/usr/bin/commshub library fetch ready.gov_en_all" and SPAWNED[2] == "/usr/bin/commshub library remove ready.gov_en_all"
+    and SPAWNED[3] == "/usr/bin/commshub library reader", "the library methods run the backend's library commands, with no shell")
+good = true
+for _, n in ipairs({ "../etc/passwd", "a b", "x;reboot", "", string.rep("a", 65) }) do
+    r = M.fetch_archive({ name = n })
+    if not (r.err_code == -1 and r.field == "name") then good = false end
+    r = M.remove_archive({ name = n })
+    if not (r.err_code == -1 and r.field == "name") then good = false end
+end
+ok(good and #SPAWNED == 3, "archive names with paths, spaces or shell characters are refused before anything runs")
+
 print(fail == 0 and "\nall checks passed" or ("\n" .. fail .. " check(s) failed"))
 os.exit(fail == 0 and 0 or 1)

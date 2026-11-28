@@ -5,6 +5,11 @@
  *   - LuCI: the Overview says the hub is off, the switch asks first and
  *     turns it on; a network name with markup is shown as text; Settings
  *     saves a name with quotes and refuses a public address.
+ *   - The library: a USB drive (a Docker volume) holding the real x86-64
+ *     kiwix-serve and a small real archive (from tests/library.test.sh's
+ *     cache: run that first) listed as Ready.gov; the Overview lists it,
+ *     a download asks first and shows its size, procd serves it while the
+ *     hub is on, and Remove takes it away.
  *   - GL.iNet panel: tests/gl/panel.html stands in for the panel (it loads
  *     the view file the way the panel does) and tests/gl/rpc.lua for its
  *     /rpc (the panel's argument check and its limited ngx.pipe), running
@@ -22,7 +27,9 @@
 var fs = require('fs'), path = require('path'), cp = require('child_process'), http = require('http');
 
 var ROOT = path.join(__dirname, '..');
-var NAME = 'commshub-test-web', IMAGE = 'commshub-test-web', PORT = 18580, HUB_PORT = 18581;
+var NAME = 'commshub-test-web', IMAGE = 'commshub-test-web', PORT = 18580, HUB_PORT = 18581, LIB_PORT = 18583;
+/* The library's reader and a small archive, from tests/library.test.sh's cache. */
+var KCACHE = path.join(ROOT, '.test-out', 'kiwix-cache');
 var WEB = 'http://127.0.0.1:' + PORT, ROOT_PW = 'luci-test';
 var SHOTS = path.join(ROOT, '.test-out', 'web');
 var MARKUP = '<img src=x onerror=window.__x=1>';
@@ -63,8 +70,12 @@ async function waitFor(fn, ms) {
 	fs.mkdirSync(SHOTS, { recursive: true });
 	try {
 		docker([ 'build', '-q', '--platform', 'linux/amd64', '-t', IMAGE, path.join(ROOT, 'tests', 'openwrt') ]);
+		if (!fs.existsSync(path.join(KCACHE, 'alpinelinux_en_all_maxi_2026-10.zim')))
+			throw new Error('run tests/library.test.sh first: it fills .test-out/kiwix-cache');
 		try { docker([ 'rm', '-f', NAME ]); } catch (e) { /* not running */ }
-		docker([ 'run', '-d', '--platform', 'linux/amd64', '--name', NAME, '-p', '127.0.0.1:' + PORT + ':80', '-p', '127.0.0.1:' + HUB_PORT + ':8480',
+		try { docker([ 'volume', 'rm', '-f', NAME + '-usb' ]); } catch (e) { /* none */ }
+		docker([ 'run', '-d', '--platform', 'linux/amd64', '--name', NAME, '-p', '127.0.0.1:' + PORT + ':80', '-p', '127.0.0.1:' + HUB_PORT + ':8480', '-p', '127.0.0.1:' + LIB_PORT + ':8481',
+			'-v', NAME + '-usb:/mnt/usb', '-v', KCACHE + ':/kcache:ro',
 			'-v', path.join(ROOT, 'luci-app-commshub') + ':/pkg:ro', '-v', path.join(ROOT, 'tests') + ':/tests:ro', IMAGE, '/sbin/init' ]);
 		for (var i = 0; i < 100; i++) {
 			try { if (await get(WEB + '/cgi-bin/luci/')) break; } catch (e) { /* not up yet */ }
@@ -81,7 +92,13 @@ async function waitFor(fn, ms) {
 			/* The GL panel stand-in, served by uhttpd. */
 			'mkdir -p /www/gl && cp /tests/gl/panel.html /www/gl/panel.html',
 			'cp /tests/gl/rpc.lua /www/cgi-bin/gl-rpc && chmod 755 /www/cgi-bin/gl-rpc',
-			'printf "%s\\n%s\\n" ' + ROOT_PW + ' ' + ROOT_PW + ' | passwd root >/dev/null 2>&1'
+			'printf "%s\\n%s\\n" ' + ROOT_PW + ' ' + ROOT_PW + ' | passwd root >/dev/null 2>&1',
+			/* A drive with the reader and one archive (the small test one, named as Ready.gov). */
+			'mkdir -p /mnt/usb/commshub/bin /mnt/usb/commshub/library',
+			'tar -xzOf /kcache/kiwix-tools_linux-x86_64-musl-3.8.2.tar.gz kiwix-tools_linux-x86_64-musl-3.8.2/kiwix-serve > /mnt/usb/commshub/bin/kiwix-serve',
+			'chmod 755 /mnt/usb/commshub/bin/kiwix-serve && echo 3.8.2 > /mnt/usb/commshub/bin/version',
+			'cp /kcache/alpinelinux_en_all_maxi_2026-10.zim /mnt/usb/commshub/library/ready.gov_en_all.zim',
+			'printf "date=2026-10\\nsize=3208151\\nsha256=730ffb68\\n" > /mnt/usb/commshub/library/ready.gov_en_all.meta'
 		].join('\n'));
 		var before = router(SNAP);
 
@@ -101,6 +118,15 @@ async function waitFor(fn, ms) {
 		await page.waitForSelector('text="The hub is off."', { timeout: 15000 });
 		ok(await page.isVisible('text=Hey Neighbor'), 'LuCI Overview: the hub is off and names the network it would add');
 		await page.screenshot({ path: path.join(SHOTS, 'luci-off.png') });
+		var libText = await page.textContent('#commshub-library');
+		ok(/Ready\.gov \(English\)/.test(libText) && /On the drive: Oct 2026, 3 MB/.test(libText), 'LuCI Overview: the library lists the archive on the drive, with its date and size');
+		ok(/Ready\.gov \(Español\)/.test(libText) && /Download \(about 2\.0 GB\)/.test(libText), 'LuCI Overview: an archive not downloaded offers a download with its size');
+		ok(/served while the hub is on/.test(libText), 'LuCI Overview: says the library is served only while the hub is on');
+		await page.click('button[data-archive="ready.gov_es_all"]');
+		await page.waitForSelector('text=over your home internet', { timeout: 5000 });
+		ok(await page.isVisible('text=About 2.0 GB from kiwix.org'), 'LuCI: a download asks first, with its size');
+		await page.click('.modal button:has-text("Cancel")');
+		ok(!/"job":"fetch/.test(router('commshub status')), 'LuCI: cancelling starts no download');
 
 		await page.click('#commshub-switch');
 		await page.waitForSelector('text=Switch the hub on?', { timeout: 5000 });
@@ -124,6 +150,13 @@ async function waitFor(fn, ms) {
 		await page.reload();
 		await page.waitForSelector('a[href="http://192.168.8.1:8480/"]', { timeout: 20000 });
 		ok(true, 'LuCI Overview: links to a preview of the welcome page from the home network');
+		ok(await waitFor(function() { return /"running":true/.test(router('commshub status')); }, 30000), 'hub on: procd starts the library (kiwix-serve) from the drive');
+		var book = await fetchRaw('http://127.0.0.1:' + LIB_PORT + '/content/ready.gov_en_all', '192.168.20.1:8481');
+		ok(book.status === 200 || book.status === 302, 'the library serves the archive at the page\'s link (' + book.status + ')');
+		var welcome = await fetchRaw(HUB + '/', '192.168.20.1');
+		ok(welcome.body.indexOf('href="http://192.168.20.1:8481/content/ready.gov_en_all"') >= 0, 'the welcome page links to the library');
+		await page.waitForSelector('text=Neighbors can read it now', { timeout: 15000 });
+		ok(true, 'LuCI Overview: says neighbors can read the library now');
 		await page.screenshot({ path: path.join(SHOTS, 'luci-on.png') });
 
 		router('uci set commshub.main.ssid=\'' + MARKUP + '\' && uci commit commshub && COMMSHUB_NO_RELOAD=1 commshub apply');
@@ -175,6 +208,12 @@ async function waitFor(fn, ms) {
 		ok(await waitFor(function() { return router(SNAP) === before; }, 10000), 'GL panel: Switch off puts network, Wi-Fi, DHCP and firewall back byte for byte');
 		ok(router('grep -c "commshub off" /tmp/gl-rpc-spawn.log').trim() === '1', 'GL panel: the switch ran the backend without a shell');
 
+		await frame.click('button[data-archive="ready.gov_en_all"]');
+		await frame.waitForSelector('text=Remove Ready.gov (English)?', { timeout: 5000 });
+		await frame.click('#app-modal button:has-text("Remove")');
+		ok(await waitFor(function() { return router('ls /mnt/usb/commshub/library/').indexOf('ready.gov_en_all.zim') < 0; }, 10000), 'GL panel: Remove deletes the archive from the drive');
+		await frame.waitForSelector('#commshub-library >> text=Not downloaded', { timeout: 15000 });
+		ok(true, 'GL panel: the library section shows it as not downloaded');
 		await frame.click('button[data-page=settings]');
 		await frame.waitForSelector('#app-f-ssid', { timeout: 15000 });
 		await frame.fill('#app-f-ipaddr', '192.168.20.7');
@@ -212,7 +251,10 @@ async function waitFor(fn, ms) {
 	} finally {
 		if (browser) await browser.close();
 		if (process.env.APP_KEEP) console.log('container left running: ' + WEB + ' (root / ' + ROOT_PW + '); remove with: docker rm -f ' + NAME);
-		else { try { docker([ 'rm', '-f', NAME ]); } catch (e) { /* gone */ } }
+		else {
+			try { docker([ 'rm', '-f', NAME ]); } catch (e) { /* gone */ }
+			try { docker([ 'volume', 'rm', '-f', NAME + '-usb' ]); } catch (e) { /* gone */ }
+		}
 	}
 	console.log(fail ? '\n' + fail + ' check(s) failed' : '\nall checks passed');
 	process.exit(fail ? 1 : 0);

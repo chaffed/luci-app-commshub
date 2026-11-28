@@ -20,6 +20,30 @@
 
 var callStatus = rpc.declare({ object: 'luci.commshub', method: 'status', expect: { '': {} } });
 var callSwitch = rpc.declare({ object: 'luci.commshub', method: 'switch', params: [ 'on' ], expect: { '': {} } });
+var callInstallReader = rpc.declare({ object: 'luci.commshub', method: 'install_reader', expect: { '': {} } });
+var callFetchArchive = rpc.declare({ object: 'luci.commshub', method: 'fetch_archive', params: [ 'name' ], expect: { '': {} } });
+var callRemoveArchive = rpc.declare({ object: 'luci.commshub', method: 'remove_archive', params: [ 'name' ], expect: { '': {} } });
+
+/* Why a library download failed, in words. */
+var LIBRARY_REASONS = {
+	no_drive: _('No USB drive is plugged in (or it is not mounted). The library lives on a USB drive.'),
+	not_writable: _('The USB drive cannot be written to (read-only, or full).'),
+	unsupported: _('Kiwix has no reader for this router\'s processor.'),
+	download: _('The download did not finish (no internet, or the server did not answer). Try again: it carries on where it stopped.'),
+	checksum: _('The download did not match its checksum, so it was deleted. Try again.'),
+	unpack: _('The reader\'s package could not be unpacked.'),
+	catalog: _('Kiwix\'s catalog did not answer, or does not list this archive right now.'),
+	no_space: _('Not enough free space on the USB drive (the archive and 200 MB to spare).'),
+	unknown: _('That archive is not one the page offers.')
+};
+function libraryReason(r) { return LIBRARY_REASONS[r] || _('Something went wrong (%s).').format(r); }
+
+function size(bytes) {
+	var b = +bytes || 0;
+	if (b >= 1e9) return _('%.1f GB').format(b / 1e9);
+	if (b >= 1e6) return _('%d MB').format(Math.round(b / 1e6));
+	return _('%d KB').format(Math.max(1, Math.round(b / 1e3)));
+}
 
 var CHANGES_WIFI = _('While the hub is on, saving this restarts all Wi-Fi on the router (about a minute).');
 
@@ -87,6 +111,13 @@ function bands(list) {
 	return (list || []).map(function(b) { return names[b] || b; }).join(_(' and '));
 }
 
+/* "2026-10" (an archive's date) -> "Oct 2026" in the browser's language. */
+function month(ym) {
+	var m = /^(\d{4})-(\d{2})$/.exec(String(ym || ''));
+	if (!m) return ym || '?';
+	return new Date(+m[1], +m[2] - 1, 15).toLocaleDateString(undefined, { year: 'numeric', month: 'short' });
+}
+
 function when(ts) {
 	var d = new Date(+ts * 1000);
 	return !ts || isNaN(d) ? '' : d.toLocaleString();
@@ -95,6 +126,12 @@ function when(ts) {
 return baseclass.extend({
 	callStatus: callStatus,
 	callSwitch: callSwitch,
+	callInstallReader: callInstallReader,
+	callFetchArchive: callFetchArchive,
+	callRemoveArchive: callRemoveArchive,
+	libraryReason: libraryReason,
+	size: size,
+	month: month,
 	schema: schema,
 	checkValue: checkValue,
 	reasonText: reasonText,

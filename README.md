@@ -8,13 +8,14 @@ An OpenWrt package (`luci-app-commshub`) with pages in the GL.iNet admin panel (
 
 ## What works so far
 
-- **One switch.** Switching on adds the open network "Hey Neighbor" on 2.4 and 5 GHz (devices kept apart from each other), its own address range (192.168.20.0/24, IPv4 only, 2-hour leases) and firewall zone. Switching off removes all of it.
+- **Hey Neighbor, always on (Prepared mode).** Switching the hub on adds the open network "Hey Neighbor" on 2.4 and 5 GHz (devices kept apart from each other), its own address range (192.168.20.0/24, IPv4 only, 2-hour leases) and firewall zone. There is no internet on it.
+- **A welcome page.** Anyone who joins sees a one-screen page: what the network is, who runs it (a line you set), a note, "call 911", and how to get ready (Wi-Fi calling, a short message for family, a power bank). Phones treat the network as "sign-in needed": they show the page and keep using cellular for their data. Any plain web address, or `hub.lan`, opens it; from your home network you can preview it at the router's address, port 8480.
 - **Off means untouched.** Nothing outside Comms Hub's own settings changes while the hub is off. Switching on only *adds* sections named `commshub*`; your home network, Wi-Fi, DNS and firewall sections are never edited, and switching off (or removing the package) puts those configs back byte for byte.
-- **Not yet:** devices on the open network can reach only the router. Filtered internet access (texting, calling, email), the welcome page, the information page, speed caps and the data budget come in the next steps ([#3](https://github.com/chaffed/luci-app-commshub/issues/3) to [#7](https://github.com/chaffed/luci-app-commshub/issues/7)).
+- **Coming next:** an offline preparedness library (a cached ready.gov), then Emergency mode with filtered internet (texting, calling, email), the information page, speed caps and a data budget. See [issue #1](https://github.com/chaffed/luci-app-commshub/issues/1).
 
 ## Before you switch it on
 
-- **Wi-Fi restarts** when the hub is switched on or off, and when its settings change while it is on: all of the router's Wi-Fi restarts together (on a GL-BE9300 the home Wi-Fi is gone for about a minute) and devices reconnect by themselves.
+- **Wi-Fi restarts** when the hub is switched on or off, and when its network name, address or bands change while it is on (the welcome page's lines don't): all of the router's Wi-Fi restarts together (on a GL-BE9300 the home Wi-Fi is gone for about a minute) and devices reconnect by themselves.
 - **Hardware acceleration is paused while the hub is on**, so that the router sees, counts and limits every connection. Your home network's top speed is lower until the hub is off; speed tests (ISPy, for example) show it.
 - **6 GHz is not used:** Wi-Fi rules don't allow an open network there.
 

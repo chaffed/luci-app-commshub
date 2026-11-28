@@ -73,6 +73,9 @@ local function flag(v) return v == "0" or v == "1" end
 -- A Wi-Fi network name: 1 to 32 bytes, no control characters.
 local function ssid(v) return #v >= 1 and #v <= 32 and not v:find("[%z\1-\31\127]") end
 
+-- A line for the welcome page: up to 300 bytes, no control characters.
+local function line(v) return #v <= 300 and not v:find("[%z\1-\31\127]") end
+
 -- A private /24 with the router at .1 (10.x.y.1, 172.16-31.y.1, 192.168.y.1).
 local function ipaddr(v)
     local a, b, c, d = v:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
@@ -89,6 +92,8 @@ local FIELDS = {
     ipaddr = { check = ipaddr },
     radio_2g = { check = flag },
     radio_5g = { check = flag },
+    welcome_operator = { check = line },
+    welcome_note = { check = line },
 }
 M.FIELDS = FIELDS
 

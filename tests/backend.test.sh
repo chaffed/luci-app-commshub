@@ -63,6 +63,10 @@ if fw4 print >/tmp/fw4.nft 2>/tmp/fw4.err; then
 else
 	bad "on: fw4 builds the ruleset ($(head -3 /tmp/fw4.err))"
 fi
+check "[ \"\$(uci -q get firewall.commshub_portal.target)\" = DNAT ] && [ \"\$(uci -q get firewall.commshub_portal.src_dport)\" = 80 ] && [ \"\$(uci -q get firewall.commshub_portal.dest_port)\" = 8480 ] && [ \"\$(uci -q get firewall.commshub_web.dest_port)\" = 8480 ]" "on: plain web requests from the zone go to the welcome page"
+check "grep -q \"Comms-Hub-Welcome-Redirect\" /tmp/fw4.nft && grep -qE \"redirect to :?8480\" /tmp/fw4.nft" "on: fw4 turns that into a redirect to port 8480"
+check "! uci show firewall | grep \"^firewall\.commshub\" | grep -q \"dest_port=.443.\"" "on: HTTPS is not redirected (refused, so phones keep cellular data)"
+check "[ \"\$(uci -q get dhcp.commshub_name.name)\" = hub.lan ] && [ \"\$(uci -q get dhcp.commshub_name.ip)\" = 192.168.20.1 ]" "on: hub.lan points at the hub"
 check "[ \"\$(cat /tmp/ecm/gl_front_end_ipv4_stop)\" = 1 ] && [ \"\$(cat /tmp/ecm/gl_front_end_ipv6_stop)\" = 1 ] && [ \"\$(cat /tmp/ecm/ecm_db/defunct_all)\" = 1 ]" "on: acceleration paused and its existing flows dropped"
 check "[ \"\$(st @.accel_paused)\" = true ]" "on: status says acceleration is paused"
 check "[ -z \"\$(sed -n \"/^config interface .lan.\$/,/^\$/p\" /etc/config/network | grep hostname)\" ] && [ \"\$(uci -q get network.lan.hostname)\" = staged-by-someone-else ]" "on: someone else'"'"'s unsaved change is neither saved nor lost"
@@ -81,6 +85,29 @@ check "[ \"\$(uci -q get wireless.commshub5g.ssid)\" = \"Hey Neighbor\" ]" "on: 
 echo "1700000000 aa:bb:cc:00:00:01 192.168.20.23 phone 01:aa" > /tmp/leases
 echo "1700000000 aa:bb:cc:00:00:02 192.168.8.140 laptop 01:bb" >> /tmp/leases
 check "[ \"\$(st @.leases)\" = 1 ]" "status: counts only the open network'"'"'s devices"
+
+# The welcome page.
+P=/var/run/commshub/www/index.html
+check "[ -s \$P ] && grep -q \"<h1>Hey Neighbor</h1>\" \$P && grep -q \"no internet on it today\" \$P" "page: written while the hub is on, in Prepared-mode words"
+check "grep -qF \"Join &#8220;Hey Neighbor&#8221;\" \$P" "page: names the network as set"
+check "! grep -qi \"<script\" \$P && ! grep -qi \"<img\" \$P && [ \$(wc -c < \$P) -lt 20000 ]" "page: no scripts or images, under 20 KB"
+uci set commshub.main.welcome_operator="the Garcias <script>alert(1)</script> & \"co\""
+uci set commshub.main.welcome_note="Knock at the <b>blue</b> door; it'"'"'s open \$(id)"
+uci commit commshub
+commshub apply >/dev/null 2>&1
+check "grep -qF \"run by the Garcias &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;co&quot;\" \$P && ! grep -q \"<script>\" \$P" "page: the operator line is shown as text, markup and all"
+check "grep -qF \"Knock at the &lt;b&gt;blue&lt;/b&gt; door; it&#39;s open \\\$(id)\" \$P" "page: the note is shown as text, quotes and \$() included"
+touch /tmp/mark; sleep 1; commshub page
+check "[ -z \"\$(find \$P -newer /tmp/mark)\" ]" "page: not rewritten when nothing changed"
+uci set commshub.main.welcome_operator=""; uci set commshub.main.welcome_note=""; uci commit commshub; commshub apply >/dev/null 2>&1
+check "grep -q \"preparedness hub.</p>\" \$P && ! grep -q \"class=.box.>\$\" \$P" "page: empty lines are left out"
+
+# Only what changed is restarted.
+COMMSHUB_LIB=1 . /usr/bin/commshub
+BEFORE_SUMS=$(config_sums)
+uci set firewall.commshub_web.name=Changed; uci commit firewall
+check "changed firewall && ! changed wireless && ! changed network && ! changed dhcp" "a firewall-only change restarts only the firewall (no Wi-Fi restart)"
+uci set firewall.commshub_web.name=Comms-Hub-Welcome-Page; uci commit firewall
 
 # Hostile settings.
 uci set commshub.main.ssid="Joe'"'"'s \"Wi-Fi\"; reboot \$(id) <b>x</b> and more past 32 bytes"; uci commit commshub

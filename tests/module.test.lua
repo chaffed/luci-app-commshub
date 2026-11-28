@@ -34,6 +34,12 @@ good = true
 for _, c in ipairs(ssid) do if M.FIELDS.ssid.check(c[1]) ~= c[2] then good = false; print("  ssid " .. c[1]) end end
 ok(good, "the module accepts network names of up to 32 bytes without control characters")
 
+local lines = { { "", true }, { "the Garcias at 14 Maple", true }, { string.rep("x", 300), true }, { string.rep("x", 301), false },
+    { string.rep("\195\169", 150), true }, { string.rep("\195\169", 151), false }, { "a\tb", false }, { "<b>bold</b> & \"quotes\"", true } }
+good = true
+for _, c in ipairs(lines) do if M.FIELDS.welcome_note.check(c[1]) ~= c[2] then good = false; print("  line " .. c[1]) end end
+ok(good, "the module accepts welcome lines of up to 300 bytes without control characters (empty is fine)")
+
 local r = M.set_config({ values = { ssid = "Joe's place", ipaddr = "10.44.0.1", radio_2g = "0", radio_5g = true } })
 ok(r.saved == true and STORE.ssid == "Joe's place" and STORE.ipaddr == "10.44.0.1" and STORE.radio_2g == "0" and STORE.radio_5g == "1",
     "set_config stores good values, an apostrophe and a true flag included")

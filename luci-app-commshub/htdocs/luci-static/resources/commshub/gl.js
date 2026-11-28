@@ -253,7 +253,7 @@
 					el = E('input', { type: 'checkbox', id: id });
 					el.checked = v === '1';
 				} else {
-					el = E('input', { type: 'text', id: id, autocomplete: 'off', placeholder: f.def || '' });
+					el = E('input', { type: 'text', id: id, autocomplete: 'off', placeholder: f.placeholder || f.def || '' });
 					el.value = v;
 				}
 				inputs[f.key] = el;

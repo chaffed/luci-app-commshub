@@ -22,7 +22,7 @@
 var fs = require('fs'), path = require('path'), cp = require('child_process'), http = require('http');
 
 var ROOT = path.join(__dirname, '..');
-var NAME = 'commshub-test-web', IMAGE = 'commshub-test-web', PORT = 18580;
+var NAME = 'commshub-test-web', IMAGE = 'commshub-test-web', PORT = 18580, HUB_PORT = 18581;
 var WEB = 'http://127.0.0.1:' + PORT, ROOT_PW = 'luci-test';
 var SHOTS = path.join(ROOT, '.test-out', 'web');
 var MARKUP = '<img src=x onerror=window.__x=1>';
@@ -39,6 +39,18 @@ function router(script) { return docker([ 'exec', '-i', NAME, 'sh', '-s' ], scri
 function get(url) {
 	return new Promise(function(resolve, reject) { http.get(url, function(res) { res.resume(); resolve(res.statusCode); }).on('error', reject); });
 }
+/* One request, redirects not followed: { status, location, body }. */
+function fetchRaw(url, host) {
+	return new Promise(function(resolve, reject) {
+		var u = new URL(url);
+		http.get({ hostname: u.hostname, port: u.port, path: u.pathname, headers: { Host: host || u.host } }, function(res) {
+			var body = '';
+			res.setEncoding('utf8');
+			res.on('data', function(c) { body += c; });
+			res.on('end', function() { resolve({ status: res.statusCode, location: res.headers.location || '', body: body }); });
+		}).on('error', reject);
+	});
+}
 var SNAP = 'for c in network wireless dhcp firewall; do uci export $c; done | md5sum';
 
 async function waitFor(fn, ms) {
@@ -52,7 +64,7 @@ async function waitFor(fn, ms) {
 	try {
 		docker([ 'build', '-q', '--platform', 'linux/amd64', '-t', IMAGE, path.join(ROOT, 'tests', 'openwrt') ]);
 		try { docker([ 'rm', '-f', NAME ]); } catch (e) { /* not running */ }
-		docker([ 'run', '-d', '--platform', 'linux/amd64', '--name', NAME, '-p', '127.0.0.1:' + PORT + ':80',
+		docker([ 'run', '-d', '--platform', 'linux/amd64', '--name', NAME, '-p', '127.0.0.1:' + PORT + ':80', '-p', '127.0.0.1:' + HUB_PORT + ':8480',
 			'-v', path.join(ROOT, 'luci-app-commshub') + ':/pkg:ro', '-v', path.join(ROOT, 'tests') + ':/tests:ro', IMAGE, '/sbin/init' ]);
 		for (var i = 0; i < 100; i++) {
 			try { if (await get(WEB + '/cgi-bin/luci/')) break; } catch (e) { /* not up yet */ }
@@ -98,7 +110,20 @@ async function waitFor(fn, ms) {
 		await page.waitForSelector('text="The hub is on."', { timeout: 30000 });
 		if (process.env.APP_DEBUG) console.log('PAGE: ' + (await page.textContent('.cbi-section')) + '\nROUTER: ' + router('commshub status; uci show wireless | grep -c commshub; true'));
 		ok(router('uci -q get wireless.commshub2g.ssid').trim() === 'Hey Neighbor', 'LuCI: Switch on adds the open network on the router');
-		ok(await page.isVisible('text=can reach only this router'), 'LuCI Overview: says the open network has no internet yet');
+		ok(await page.isVisible('text=Prepared mode: no internet on this network'), 'LuCI Overview: says the open network is in Prepared mode, no internet');
+		ok(await waitFor(function() { return /"web":true/.test(router('commshub status')); }, 20000), 'the service starts the welcome page server once the hub is on');
+		/* What phones ask to find out whether they are online: the page
+		 * must come back (a portal), never Apple's "Success" or Android's 204. */
+		var HUB = 'http://127.0.0.1:' + HUB_PORT;
+		var apple = await fetchRaw(HUB + '/hotspot-detect.html', 'captive.apple.com');
+		ok(apple.status === 302 && apple.location === 'http://192.168.20.1/' && !/Success/.test(apple.body), 'iPhone check: redirected to the hub, not "Success", so the phone shows its sign-in sheet');
+		var android = await fetchRaw(HUB + '/generate_204', 'connectivitycheck.gstatic.com');
+		ok(android.status === 302 && android.location === 'http://192.168.20.1/', 'Android check: a redirect (not 204, not 404), so the phone shows its sign-in notice');
+		var home = await fetchRaw(HUB + '/', '192.168.20.1');
+		ok(home.status === 200 && /<h1>Hey Neighbor<\/h1>/.test(home.body) && !/<script/i.test(home.body), 'the hub address serves the welcome page (200, no scripts)' + (home.status === 200 ? '' : ': got ' + home.status + ' ' + home.location));
+		await page.reload();
+		await page.waitForSelector('a[href="http://192.168.8.1:8480/"]', { timeout: 20000 });
+		ok(true, 'LuCI Overview: links to a preview of the welcome page from the home network');
 		await page.screenshot({ path: path.join(SHOTS, 'luci-on.png') });
 
 		router('uci set commshub.main.ssid=\'' + MARKUP + '\' && uci commit commshub && COMMSHUB_NO_RELOAD=1 commshub apply');
@@ -164,11 +189,15 @@ async function waitFor(fn, ms) {
 		ok(direct === 'api:invalid value' && router('uci -q get commshub.main.ipaddr').trim() === '192.168.20.1', 'GL panel module: refuses a bad address sent directly');
 		await frame.fill('#app-f-ipaddr', '10.44.0.1');
 		await frame.fill('#app-f-ssid', 'Maple Street, #4');
+		await frame.fill('#app-f-welcome_operator', 'the Garcias ' + MARKUP);
 		await frame.uncheck('#app-f-radio_2g');
 		await frame.click('button[type=submit]');
 		await frame.waitForSelector('text=Settings saved', { timeout: 15000 });
 		ok(router('uci -q get commshub.main.ssid').replace(/\n$/, '') === 'Maple Street, #4' && router('uci -q get commshub.main.ipaddr').trim() === '10.44.0.1' &&
 			router('uci -q get commshub.main.radio_2g').trim() === '0', 'GL panel Settings: saves a name with a comma, an address and a band');
+		ok(router('uci -q get commshub.main.welcome_operator').replace(/\n$/, '') === 'the Garcias ' + MARKUP, 'GL panel Settings: saves the welcome page line with markup as typed');
+		router('commshub page');
+		ok(router('cat /var/run/commshub/www/index.html').indexOf('the Garcias &lt;img src=x onerror=window.__x=1&gt;') >= 0, 'the welcome page shows that line as text');
 		await page.screenshot({ path: path.join(SHOTS, 'gl-settings.png'), fullPage: true });
 
 		await page.goto(WEB + '/gl/panel.html?theme=dark');

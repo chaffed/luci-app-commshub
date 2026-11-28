@@ -10,6 +10,7 @@
 #   commshub revert           undo every router change and switch off
 #                             (run when the package is removed)
 #   commshub status           state, as JSON
+#   commshub page             write the welcome page (RAM) from the settings
 #   commshub daemon           started by /etc/init.d/commshub
 #
 # Router changes. Nothing outside /etc/config/commshub is touched while the
@@ -30,7 +31,7 @@
 # shellcheck shell=dash
 
 CONFIG=commshub
-VERSION=0.1.0   # the package's PKG_VERSION
+VERSION=0.2.0   # the package's PKG_VERSION
 STATE_DIR=${COMMSHUB_STATE_DIR:-/etc/commshub}
 RUN_DIR=${COMMSHUB_RUN_DIR:-/var/run/commshub}
 ECM_DIR=${COMMSHUB_ECM_DIR:-/sys/kernel/debug/ecm}
@@ -39,6 +40,13 @@ LEASES=${COMMSHUB_LEASES:-/tmp/dhcp.leases}
 TOUCHED="network wireless dhcp firewall"
 BRIDGE=br-commshub
 LEASETIME=2h
+# The welcome page: served by the service's own uhttpd instance (see
+# /etc/init.d/commshub) from a folder in RAM, written by write_page. Every
+# plain-HTTP request from the open network is redirected to it, which is
+# what makes phones show their "sign in to network" sheet.
+WWW=${COMMSHUB_WWW:-$RUN_DIR/www}
+WEB_PORT=8480
+HUB_NAME=hub.lan
 
 log() { logger -t commshub "$*" 2>/dev/null; [ -t 2 ] && echo "commshub: $*" >&2; return 0; }
 
@@ -76,6 +84,10 @@ unstash_others() {
 
 # A network name: printable, at most 32 bytes (the Wi-Fi limit).
 clean_ssid() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -b1-32; }
+# A line of text for the welcome page: printable, at most 300 bytes.
+clean_line() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -b1-300; }
+# Text into HTML.
+html() { printf '%s' "$1" | sed "s/&/\\&amp;/g; s/</\\&lt;/g; s/>/\\&gt;/g; s/\"/\\&quot;/g; s/'/\\&#39;/g"; }
 
 # A private IPv4 /24 with the router at .1: 10.x.y.1, 172.16-31.y.1,
 # 192.168.y.1. Prints the network prefix ("192.168.20") or fails.
@@ -94,6 +106,8 @@ load_config() {
 	IPADDR=$(uci -q get "$CONFIG.main.ipaddr"); IPADDR=${IPADDR:-192.168.20.1}
 	RADIO_2G=$(uci -q get "$CONFIG.main.radio_2g"); [ "$RADIO_2G" = 0 ] || RADIO_2G=1
 	RADIO_5G=$(uci -q get "$CONFIG.main.radio_5g"); [ "$RADIO_5G" = 0 ] || RADIO_5G=1
+	WELCOME_OPERATOR=$(clean_line "$(uci -q get "$CONFIG.main.welcome_operator")")
+	WELCOME_NOTE=$(clean_line "$(uci -q get "$CONFIG.main.welcome_note")")
 	PREFIX=$(ip_prefix "$IPADDR")
 }
 
@@ -165,9 +179,11 @@ our_sections() { # $1=config: the commshub* sections in it
 }
 
 sections_present() {
-	local b
-	UCI get network.commshub >/dev/null && UCI get network.commshub_br >/dev/null &&
-		UCI get dhcp.commshub >/dev/null && UCI get firewall.commshub >/dev/null || return 1
+	local b s
+	for s in network.commshub network.commshub_br dhcp.commshub dhcp.commshub_name firewall.commshub \
+		firewall.commshub_dhcp firewall.commshub_dns firewall.commshub_web firewall.commshub_portal; do
+		UCI get "$s" >/dev/null || return 1
+	done
 	for b in $RADIOS; do UCI get "wireless.commshub$b" >/dev/null || return 1; done
 }
 
@@ -215,6 +231,12 @@ add_sections() {
 	UCI set dhcp.commshub.dhcpv6=disabled
 	UCI set dhcp.commshub.ra=disabled
 	UCI set dhcp.commshub.force=1
+	# hub.lan opens the welcome page. (The household's dnsmasq answers the
+	# open network for now: on the home network the name leads to the
+	# router's own admin page instead, which is harmless.)
+	UCI set dhcp.commshub_name=domain
+	UCI set dhcp.commshub_name.name="$HUB_NAME"
+	UCI set dhcp.commshub_name.ip="$IPADDR"
 
 	# Input: only DHCP and DNS reach the router. Forward: nothing yet (no
 	# forwarding section, so no way out to the internet or the household
@@ -237,18 +259,41 @@ add_sections() {
 	UCI set firewall.commshub_dns.proto='tcp udp'
 	UCI set firewall.commshub_dns.dest_port=53
 	UCI set firewall.commshub_dns.target=ACCEPT
+	# The welcome page: its port on the router, and every plain-HTTP
+	# request from the open network (to any address, the router's own
+	# admin pages included) redirected to it. HTTPS is not redirected: it
+	# is refused at once, so phones keep using cellular for their data.
+	UCI set firewall.commshub_web=rule
+	UCI set firewall.commshub_web.name=Comms-Hub-Welcome-Page
+	UCI set firewall.commshub_web.src=commshub
+	UCI set firewall.commshub_web.proto=tcp
+	UCI set firewall.commshub_web.dest_port="$WEB_PORT"
+	UCI set firewall.commshub_web.target=ACCEPT
+	UCI set firewall.commshub_portal=redirect
+	UCI set firewall.commshub_portal.name=Comms-Hub-Welcome-Redirect
+	UCI set firewall.commshub_portal.src=commshub
+	UCI set firewall.commshub_portal.proto=tcp
+	UCI set firewall.commshub_portal.src_dport=80
+	UCI set firewall.commshub_portal.dest_port="$WEB_PORT"
+	UCI set firewall.commshub_portal.target=DNAT
 }
 
 commit_all() { local c; for c in $TOUCHED; do UCI commit "$c" || return 1; done; }
 
-# Restart what reads the changed configs. Wi-Fi restarts: the household
-# networks drop for a few seconds. Tests whose container has no network
-# stack to restart skip this: COMMSHUB_NO_RELOAD=1, or the file
+# A checksum of each config we change, to restart only what changed.
+config_sums() { local c; for c in $TOUCHED; do printf '%s=%s\n' "$c" "$(uci -q export "$c" | md5sum | cut -d' ' -f1)"; done; }
+changed() { [ "$(printf '%s\n' "$BEFORE_SUMS" | grep "^$1=")" != "$(config_sums | grep "^$1=")" ]; }
+
+# Restart what reads the changed configs, and only those: a Wi-Fi restart
+# takes the home Wi-Fi away for about a minute. Tests whose container has
+# no network stack to restart skip this: COMMSHUB_NO_RELOAD=1, or the file
 # $RUN_DIR/no-reload (in RAM) for the runs the web pages start.
 reload_router() {
 	[ "${COMMSHUB_NO_RELOAD:-}" = 1 ] || [ -e "$RUN_DIR/no-reload" ] && return 0
-	/etc/init.d/network reload >/dev/null 2>&1
-	if command -v wifi >/dev/null 2>&1; then
+	if changed network || changed wireless; then
+		/etc/init.d/network reload >/dev/null 2>&1
+	fi
+	if changed wireless && command -v wifi >/dev/null 2>&1; then
 		# GL's Qualcomm firmware: "wifi reload" is only a network reload,
 		# which starts new Wi-Fi interfaces but never removes deleted ones
 		# (the open network kept broadcasting after "off"), and restarting
@@ -261,9 +306,82 @@ reload_router() {
 			wifi reload >/dev/null 2>&1
 		fi
 	fi
-	/etc/init.d/firewall reload >/dev/null 2>&1
-	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+	changed firewall && /etc/init.d/firewall reload >/dev/null 2>&1
+	changed dhcp && /etc/init.d/dnsmasq reload >/dev/null 2>&1
 	return 0
+}
+
+# The service's web instance runs while the hub is on: tell procd when
+# that changes (it adds or removes the instance, and leaves the daemon).
+sync_service() {
+	[ -x /etc/init.d/commshub ] || return 0
+	/etc/init.d/commshub reload >/dev/null 2>&1 </dev/null
+	return 0
+}
+
+web_running() { pgrep -f "uhttpd .*-p 0.0.0.0:$WEB_PORT" >/dev/null 2>&1; }
+
+# --------------------------------------------------------- the welcome page
+
+# Every other address on the web server answers with a redirect to the
+# page. Phones decide "sign-in needed" from it: Android only for 200-399
+# (a 404 counts as no internet, without a sign-in notice), Apple for
+# anything but its "Success" page.
+write_portal() {
+	local f="$WWW/cgi-bin/portal"
+	mkdir -p "$WWW/cgi-bin" && chmod 755 "$WWW" "$WWW/cgi-bin" || return 1
+	printf '#!/bin/sh\nprintf "Status: 302 Found\\r\\nLocation: http://%s/\\r\\nCache-Control: no-store\\r\\nContent-Type: text/plain\\r\\n\\r\\nHey Neighbor: http://%s/\\n"\n' "$IPADDR" "$IPADDR" > "$f.new" &&
+		chmod 755 "$f.new" && mv "$f.new" "$f"
+}
+
+# The page neighbors see: plain HTML, no scripts or images, small. Text
+# from the settings is escaped. Written only when it changes.
+write_page() {
+	local f="$WWW/index.html" operator note
+	# uhttpd serves only files everyone may read; a run started from the
+	# web pages has a umask that would make them root-only.
+	mkdir -p "$WWW" && chmod 755 "$WWW" || return 1
+	[ -n "$PREFIX" ] && write_portal
+	operator=$(html "$WELCOME_OPERATOR")
+	note=$(html "$WELCOME_NOTE")
+	{
+		cat <<HTML
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hey Neighbor</title>
+<style>
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;padding:20px 16px 40px;line-height:1.5;color:#1f2328;background:#fbfaf7}
+main{max-width:34em;margin:0 auto}h1{font-size:1.7em;margin:.2em 0 .1em}h2{font-size:1.15em;margin:1.6em 0 .3em}
+.lead{font-size:1.1em}.box{background:#fff;border:1px solid #e4e1da;border-radius:10px;padding:12px 16px;margin:14px 0}
+.call{border-color:#e7b4b4;background:#fff7f7}small{color:#666}ul{padding-left:1.2em}li{margin:.2em 0}
+@media (prefers-color-scheme:dark){body{color:#e8e6e3;background:#17191c}.box{background:#202328;border-color:#3a3d42}.call{background:#2a1f20;border-color:#6b3b3b}small{color:#aaa}}
+</style></head><body><main>
+<h1>Hey Neighbor</h1>
+<p class="lead">This Wi-Fi is a neighborhood preparedness hub$( [ -n "$operator" ] && printf ', run by %s' "$operator").</p>
+<p>There&#39;s no internet on it today, and that&#39;s on purpose: your phone keeps using its own data for everything else.</p>
+HTML
+		[ -n "$note" ] && printf '<div class="box">%s</div>\n' "$note"
+		printf '%s\n' '<div class="box call"><strong>Life-threatening emergency? Call 911.</strong></div>' \
+			'<h2>If phones and internet go down</h2>'
+		printf '<p>This network may open for texting, Wi-Fi calling and email, with news for the neighborhood on this page. Join &#8220;%s&#8221; and open any web page to get here.</p>\n' "$(html "$SSID")"
+		cat <<'HTML'
+<h2>Get ready now</h2>
+<ul>
+<li><strong>Turn on Wi-Fi calling</strong> and add your emergency address (many carriers need it before it works).<br>
+<small>iPhone: Settings &#8250; Phone &#8250; Wi-Fi Calling. Android: Phone app &#8250; Settings &#8250; Calls &#8250; Wi-Fi calling (names vary).</small></li>
+<li><strong>Know a short message</strong> to send family: where you are and that you&#39;re OK. Short texts get through when calls don&#39;t.</li>
+<li><strong>Keep a charged power bank</strong> and a battery or crank radio.</li>
+</ul>
+<p><small>Plain page, no tracking. This hub doesn&#39;t see your messages: they stay encrypted by your apps.</small></p>
+</main></body></html>
+HTML
+	} > "$f.new" && chmod 644 "$f.new" || return 1
+	if [ -s "$f" ] && [ "$(md5sum < "$f")" = "$(md5sum < "$f.new")" ]; then
+		rm -f "$f.new"
+	else
+		mv "$f.new" "$f"
+	fi
 }
 
 # --------------------------------------------------- hardware acceleration
@@ -343,16 +461,19 @@ apply_locked() {
 			return 1
 		fi
 		hash=$(settings_hash)
+		write_page
 		if [ "$(applied_get on)" = 1 ] && [ "$(applied_get hash)" = "$hash" ] && sections_present; then
 			ecm_pause
+			web_running || sync_service
 			# Settings put back after a failed change: clear the failure.
 			grep -q ' failed:' "$RUN_DIR/result" 2>/dev/null && result ok
 			return 0
 		fi
 		# Written down before anything changes, so a power cut half way
 		# still leaves a record of what to undo.
+		BEFORE_SUMS=$(config_sums)
 		applied_set on 1
-		applied_set at "$(date +%s)"
+		[ -n "$(applied_get at)" ] || applied_set at "$(date +%s)"
 		remove_sections
 		add_sections
 		if ! commit_all; then
@@ -363,20 +484,24 @@ apply_locked() {
 		applied_set hash "$hash"
 		ecm_pause
 		reload_router
+		sync_service
 		log "switched on: \"$SSID\" on$RADIOS, $PREFIX.0/24"
 		result ok
 	else
 		if [ "$(applied_get on)" = 1 ] || [ -n "$(for c in $TOUCHED; do our_sections "$c"; done)" ]; then
+			BEFORE_SUMS=$(config_sums)
 			remove_sections
 			commit_all || { log "could not save the router settings"; result failed:commit; return 1; }
 			ecm_restore
 			rm -f "$(APPLIED)"
 			reload_router
+			sync_service
 			log "switched off"
 			result ok
 		else
 			ecm_restore
 			rm -f "$(APPLIED)"
+			web_running && sync_service
 		fi
 	fi
 	return 0
@@ -454,6 +579,8 @@ do_status() {
 	printf '{"version":%s,"enabled":%s,"on":%s,"busy":%s,"ssid":%s,"ipaddr":%s,"network":%s,"radios":[%s],' \
 		"$(json_str "$VERSION")" "$(json_bool "$ENABLED")" "$(json_bool "$on")" "$(busy && echo true || echo false)" \
 		"$(json_str "$SSID")" "$(json_str "$IPADDR")" "$(json_str "${PREFIX:+$PREFIX.0/24}")" "$radios"
+	printf '"web":%s,"web_port":%s,"hub_name":%s,"lan_ip":%s,' \
+		"$(web_running && echo true || echo false)" "$WEB_PORT" "$(json_str "$HUB_NAME")" "$(json_str "$(uci -q get network.lan.ipaddr)")"
 	printf '"stations":%s,"leases":%s,"accel_paused":%s,"since":%s,"result_at":%s,"problem":%s}\n' \
 		"$(json_num "$( [ "$on" = 1 ] && stations)")" "$(json_num "$( [ "$on" = 1 ] && leases || echo 0)")" \
 		"$(ecm_paused && echo true || echo false)" "$(json_num "$(applied_get at)")" "$(json_num "$at")" "$(json_str "$reason")"
@@ -487,9 +614,10 @@ case "$1" in
 		do_apply revert
 		;;
 	status) do_status ;;
+	page) load_config; write_page ;;
 	daemon) do_daemon ;;
 	*)
-		echo "usage: commshub on|off|apply|revert|status|daemon" >&2
+		echo "usage: commshub on|off|apply|revert|status|page|daemon" >&2
 		exit 2
 		;;
 esac

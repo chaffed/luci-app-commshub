@@ -26,9 +26,9 @@ return view.extend({
 		app.schema().forEach(function(f) {
 			o = s.option(form[CLASSES[f.type]], f.key, f.label, f.desc || null);
 			o.default = f.def;
-			o.rmempty = false;
+			o.rmempty = !!f.optional;
 			if (f.type === 'text') {
-				o.placeholder = f.def;
+				o.placeholder = f.placeholder || f.def;
 				o.validate = function(section_id, value) { return app.checkValue(f, value); };
 			}
 		});

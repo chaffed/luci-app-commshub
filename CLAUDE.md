@@ -24,4 +24,19 @@ Comms Hub: Turns a GL.iNet / OpenWrt router into a neighborhood emergency hub: a
 - **GL-BE9300 Wi-Fi restarts:** GL's `wifi reload` is just `ubus call network reload`. It starts new interfaces but never removes deleted ones: after "off" the open network kept broadcasting with no bridge behind it. `wifi up wifi1` (one radio) removes them but breaks the 5 + 6 GHz multi-link (MLO, `mld0`) home network: the link on the radio not restarted lost its SSID, and restarting that one broke the other. A full `wifi` (every radio at once, as GL's panel does) brings everything back. The backend uses `wifi` when a radio is `qcawificfg80211`, `wifi reload` elsewhere. Check all of `wlan0 wlan1 wlan12 wlan13 wlan2 wlan22` have an SSID after any hub change.
 - GL's Qualcomm driver tells `iw … station dump` nothing (0 stations even on the home network); `wlanconfig <if> list sta` lists each station on a line starting with its MAC.
 - The 5 GHz open network starts about 8 s after 2.4 GHz (the driver scans for a channel first); GL made it the radio's MBSSID transmitting interface (`Set tx-vap wlan18`) while on.
+- **uhttpd serves only world-readable files**, even as root. `commshub on` started from rpcd/the panel runs with umask 077, so the page came out `-rw-------` and every request fell through to the 404 handler (the redirect). `write_page` sets 755/644 itself. Phones need a 200–399 answer to show a sign-in page: Android treats a 404 as plain "no internet", so unknown paths get a CGI 302 (`-E /cgi-bin/portal`), not the page with a 404.
 - fw4 reloads by flushing rules: after "off" the hub's chains stay as empty chains (nothing jumps to them) until the firewall restarts or the router reboots. Harmless.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on chaffed/luci-app-commshub, through `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.

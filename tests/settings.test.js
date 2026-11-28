@@ -81,6 +81,11 @@ var ssidCases = [ [ 'Hey Neighbor', true ], [ 'Joe\'s "Wi-Fi"', true ], [ 'x'.re
 eq(ssidCases.map(function(c) { return app.checkValue(byKey.ssid, c[0]) === true; }), ssidCases.map(function(c) { return c[1]; }),
 	'the page accepts network names of up to 32 bytes without control characters');
 
+var lineCases = [ [ '', true ], [ 'the Garcias at 14 Maple', true ], [ 'x'.repeat(300), true ], [ 'x'.repeat(301), false ],
+	[ 'é'.repeat(150), true ], [ 'é'.repeat(151), false ], [ 'a\tb', false ], [ '<b>bold</b> & "quotes"', true ] ];
+eq(lineCases.map(function(c) { return app.checkValue(byKey.welcome_note, c[0]) === true; }), lineCases.map(function(c) { return c[1]; }),
+	'the page accepts welcome lines of up to 300 bytes without control characters (empty is fine)');
+
 /* ------------------------------------------------------------ format */
 var bare = [];
 [ 'htdocs/luci-static/resources/commshub/common.js', 'htdocs/luci-static/resources/commshub/gl.js',

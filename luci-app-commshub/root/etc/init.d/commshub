@@ -1,21 +1,43 @@
 #!/bin/sh /etc/rc.common
-# Comms Hub service: keeps the router matching the hub's on/off setting.
+# Comms Hub service: keeps the router matching the hub's on/off setting,
+# and serves the welcome page while the hub is on.
 # shellcheck shell=dash disable=SC2034
 
 START=99
 STOP=10
 USE_PROCD=1
 
-# The instance always runs (it only checks, once a minute, while the hub
-# is off) and is restarted by procd whenever /etc/config/commshub changes.
+WEB_PORT=8480
+WWW=/var/run/commshub/www
+
+# The daemon always runs (it only checks, once a minute, while the hub is
+# off) and is restarted by procd whenever /etc/config/commshub changes.
+# The web instance is added while the hub is on: the backend asks for a
+# reload when that changes, and procd then adds or removes it without
+# touching the daemon. It listens on every address: the open network
+# reaches it through the firewall's redirect, and the home network can
+# preview the page at the router's address, port 8480.
 start_service() {
-	procd_open_instance
+	procd_open_instance daemon
 	procd_set_param command /usr/bin/commshub daemon
 	procd_set_param file /etc/config/commshub
 	procd_set_param respawn 3600 10 0
 	procd_set_param term_timeout 20
 	procd_set_param stderr 1
 	procd_close_instance
+
+	if grep -q '^hash=' /etc/commshub/applied 2>/dev/null; then
+		[ -s "$WWW/index.html" ] || /usr/bin/commshub page >/dev/null 2>&1
+		# The folder's real path (/var is a link to /tmp): with -S, uhttpd
+		# refuses files whose real path is outside the folder it was given.
+		local root
+		root=$(cd "$WWW" 2>/dev/null && pwd -P) || root=$WWW
+		procd_open_instance web
+		procd_set_param command /usr/sbin/uhttpd -f -h "$root" -p "0.0.0.0:$WEB_PORT" \
+			-E /cgi-bin/portal -I index.html -S -D -n 10 -N 60 -T 10
+		procd_set_param respawn 3600 5 0
+		procd_close_instance
+	fi
 }
 
 service_triggers() {

@@ -32,7 +32,11 @@ function schema() {
 		{ key: 'radio_2g', type: 'flag', def: '1', label: _('Broadcast on 2.4 GHz'),
 		  desc: _('Reaches farther and through walls; every phone has it.') },
 		{ key: 'radio_5g', type: 'flag', def: '1', label: _('Broadcast on 5 GHz'),
-		  desc: _('Faster at short range. (6 GHz can\'t carry an open network.)') }
+		  desc: _('Faster at short range. (6 GHz can\'t carry an open network.)') },
+		{ key: 'welcome_operator', type: 'text', kind: 'line', optional: true, def: '', label: _('Who runs this hub'),
+		  placeholder: _('the Garcias at 14 Maple'), desc: _('Shown on the welcome page: "a neighborhood preparedness hub, run by …". Leave empty to leave it out.') },
+		{ key: 'welcome_note', type: 'text', kind: 'line', optional: true, def: '', label: _('Note on the welcome page'),
+		  placeholder: _('Knock at the blue door if you need a hand.'), desc: _('One short line.') }
 	];
 }
 
@@ -41,6 +45,11 @@ var KINDS = {
 	ssid: function(v) {
 		var bytes = unescape(encodeURIComponent(v)).length;
 		if (bytes > 32) return _('At most 32 bytes (Wi-Fi\'s limit); accents and emoji take more than one.');
+		if (/[\x00-\x1f\x7f]/.test(v)) return _('No control characters.');
+		return true;
+	},
+	line: function(v) {
+		if (unescape(encodeURIComponent(v)).length > 300) return _('Too long: keep it to a short line (300 bytes; accented letters and emoji take more than one).');
 		if (/[\x00-\x1f\x7f]/.test(v)) return _('No control characters.');
 		return true;
 	},
@@ -56,7 +65,7 @@ var KINDS = {
 function checkValue(f, v) {
 	v = String(v == null ? '' : v);
 	if (f.type === 'flag') return true;
-	if (v.trim() === '') return _('This cannot be empty.');
+	if (v.trim() === '') return f.optional ? true : _('This cannot be empty.');
 	return KINDS[f.kind] ? KINDS[f.kind](f.kind === 'ssid' ? v : v.trim()) : true;
 }
 

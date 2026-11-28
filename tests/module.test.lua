@@ -1,0 +1,56 @@
+-- The GL panel module's own checks (FIELDS, set_config, switch), run under
+-- the router's Lua 5.1 with cjson and a stand-in for UCI and ngx.pipe.
+-- The value cases match tests/settings.test.js (the page's checks) and
+-- tests/backend.test.sh (the backend's), so the three can't drift apart.
+-- Run (in the tests/openwrt image): lua tests/module.test.lua <module>
+package.loaded.uci = { cursor = function()
+    return {
+        get = function(_, c, s, o) return STORE[o] end,
+        set = function(_, c, s, o, v) if v ~= nil then STORE[o] = v end end,
+        commit = function() COMMITS = COMMITS + 1 end,
+    }
+end }
+STORE, COMMITS, SPAWNED = {}, 0, {}
+ngx = { pipe = { spawn = function(args)
+    SPAWNED[#SPAWNED + 1] = table.concat(args, " ")
+    return { stdout_read_all = function() return '{"ok":true}' end, wait = function() end }
+end } }
+local M = dofile(arg[1])
+local fail = 0
+local function ok(cond, name)
+    if not cond then fail = fail + 1 end
+    print((cond and "ok   " or "FAIL ") .. name)
+end
+
+local ip = { ["192.168.20.1"] = true, ["10.44.0.1"] = true, ["172.16.5.1"] = true, ["172.32.0.1"] = false,
+    ["8.8.8.1"] = false, ["192.168.20.2"] = false, ["192.168.256.1"] = false, ["192.168.20.1;reboot"] = false, [""] = false }
+local good = true
+for v, want in pairs(ip) do if M.FIELDS.ipaddr.check(v) ~= want then good = false; print("  ipaddr " .. v) end end
+ok(good, "the module accepts exactly the private .1 addresses")
+
+local ssid = { { "Hey Neighbor", true }, { "Joe's \"Wi-Fi\"", true }, { string.rep("x", 32), true }, { string.rep("x", 33), false },
+    { string.rep("\195\169", 16), true }, { string.rep("\195\169", 17), false }, { "a\nb", false }, { "", false } }
+good = true
+for _, c in ipairs(ssid) do if M.FIELDS.ssid.check(c[1]) ~= c[2] then good = false; print("  ssid " .. c[1]) end end
+ok(good, "the module accepts network names of up to 32 bytes without control characters")
+
+local r = M.set_config({ values = { ssid = "Joe's place", ipaddr = "10.44.0.1", radio_2g = "0", radio_5g = true } })
+ok(r.saved == true and STORE.ssid == "Joe's place" and STORE.ipaddr == "10.44.0.1" and STORE.radio_2g == "0" and STORE.radio_5g == "1",
+    "set_config stores good values, an apostrophe and a true flag included")
+STORE, COMMITS = {}, 0
+r = M.set_config({ values = { ssid = "fine", ipaddr = "8.8.8.1" } })
+ok(r.err_code == -1 and r.field == "ipaddr" and STORE.ssid == nil and COMMITS == 0, "one bad value: nothing is stored, and the field is named")
+r = M.set_config({ values = { enabled = "1" } })
+ok(r.err_code == -1 and r.field == "enabled", "the on/off setting can't be changed through set_config")
+
+SPAWNED = {}
+M.switch({ on = true }); M.switch({ on = false }); M.switch({ on = "1" })
+ok(SPAWNED[1] == "/usr/bin/commshub on" and SPAWNED[2] == "/usr/bin/commshub off" and SPAWNED[3] == "/usr/bin/commshub on",
+    "switch runs the backend's on and off, with no shell")
+r = M.switch({ on = "yes; reboot" })
+ok(r.err_code == -1 and #SPAWNED == 3, "switch refuses anything but on or off")
+r = M.get_status()
+ok(r.ok == true and SPAWNED[4] == "/usr/bin/commshub status", "get_status runs the backend's status")
+
+print(fail == 0 and "\nall checks passed" or ("\n" .. fail .. " check(s) failed"))
+os.exit(fail == 0 and 0 or 1)

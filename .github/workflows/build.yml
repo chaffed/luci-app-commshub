@@ -21,7 +21,7 @@ jobs:
             luci-app-commshub/root/usr/libexec/rpcd/luci.commshub \
             luci-app-commshub/root/etc/init.d/commshub \
             luci-app-commshub/root/etc/uci-defaults/* \
-            scripts/*.sh tests/*.sh
+            scripts/*.sh tests/*.sh tests/fixtures/*.sh
 
       - name: Check JavaScript syntax
         run: |
@@ -40,6 +40,14 @@ jobs:
 
       - name: Every setting in LuCI, the GL panel form and its module
         run: node tests/settings.test.js
+
+      - name: The GL panel module's checks (Lua 5.1, as on the router)
+        run: |
+          docker build -q -t commshub-test-web tests/openwrt
+          docker run --rm -v "$PWD:/r:ro" commshub-test-web lua /r/tests/module.test.lua /r/luci-app-commshub/root/usr/lib/oui-httpd/rpc/commshub
+
+      - name: Switching on and off on a stand-in GL-BE9300 (OpenWrt 23.05 container)
+        run: sh tests/backend.test.sh
 
       - name: The pages in a browser (LuCI and GL panel stand-in, OpenWrt 23.05 container)
         run: |

@@ -1,235 +1,495 @@
 #!/bin/sh
-# Comms Hub: Turns a GL.iNet / OpenWrt router into a neighborhood emergency hub: an open, filtered Wi-Fi network for texting, calling and email, with a cached local information page.
+# Comms Hub: turns a GL.iNet / OpenWrt router into a neighborhood emergency
+# hub: an open, filtered Wi-Fi network for texting, calling and email, with
+# a cached local information page.
 #
-#   commshub check            take one reading and store it
-#   commshub daemon           check on schedule (started by /etc/init.d/commshub)
-#   commshub status           state and the latest reading, as JSON
-#   commshub data SINCE [UNTIL]
-#                            stored readings between two times (epoch
-#                            seconds), as JSON with the CSV text inside
-#   commshub set-secret       read a new secret from stdin and save it
-#   commshub clear            delete the stored history
+#   commshub on               switch the hub on (in the background)
+#   commshub off              switch the hub off (in the background)
+#   commshub apply            make the router match the on/off setting now
+#                             (the daemon runs this every minute)
+#   commshub revert           undo every router change and switch off
+#                             (run when the package is removed)
+#   commshub status           state, as JSON
+#   commshub daemon           started by /etc/init.d/commshub
 #
-# The secret lives in /etc/config/commshub_auth (root only), apart from the
-# other settings, because the web pages load the whole settings file. It
-# goes in (set-secret) and never comes out: status only says whether one is
-# set.
+# Router changes. Nothing outside /etc/config/commshub is touched while the
+# hub is off. Switching on adds sections named commshub* to network,
+# wireless, dhcp and firewall (never editing the household network's own
+# sections) and pauses Qualcomm hardware acceleration (ECM), whose flows
+# would bypass the firewall's counters and limits. What was there before is
+# written to /etc/commshub/applied first; switching off removes every
+# commshub* section and puts acceleration back as it was.
 #
-# Storage: one CSV file per day in DATA_DIR/readings/ (days before today
-# gzipped, days past history_days removed). A reading that could not be
-# taken is stored as "failed" with its reason, never as an empty or good
-# reading.
-#
-# This file was generated from the openwrt-router-app skill's template; the
-# check itself (do_measure) is the part to replace.
+# Someone else's unsaved changes: `uci commit` saves every change staged in
+# /tmp/.uci for that config, and `uci -t <dir>` does not change that (uci
+# always reads the default folder too). So while we change a config, the
+# changes others staged for it are set aside and put back afterwards:
+# never saved by us, never lost.
 #
 # SPDX-License-Identifier: MIT
 # shellcheck shell=dash
 
 CONFIG=commshub
 VERSION=0.1.0   # the package's PKG_VERSION
-READINGS_HEADER='ts,result,reason,loss_pct,avg_ms'
+STATE_DIR=${COMMSHUB_STATE_DIR:-/etc/commshub}
+RUN_DIR=${COMMSHUB_RUN_DIR:-/var/run/commshub}
+ECM_DIR=${COMMSHUB_ECM_DIR:-/sys/kernel/debug/ecm}
+LEASES=${COMMSHUB_LEASES:-/tmp/dhcp.leases}
+# The configs the hub adds sections to, in the order they are reloaded.
+TOUCHED="network wireless dhcp firewall"
+BRIDGE=br-commshub
+LEASETIME=2h
 
 log() { logger -t commshub "$*" 2>/dev/null; [ -t 2 ] && echo "commshub: $*" >&2; return 0; }
 
-# Text from outside goes into CSV files and, later, web pages: keep it to
-# printable characters without the CSV and HTML specials.
-clean() { printf '%s' "$*" | tr -d '\000-\037",\\<>' | cut -c1-120; }
-int_or() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
 json_str() { printf '"%s"' "$(printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
-json_num() { case "$1" in ''|*[!0-9.-]*) printf null ;; *) printf '%s' "$1" ;; esac; }
+json_num() { case "$1" in ''|*[!0-9]*) printf null ;; *) printf '%s' "$1" ;; esac; }
+json_bool() { [ "$1" = 1 ] && printf true || printf false; }
+
+UCI() { uci -q "$@"; }
+SAVEDIR=${COMMSHUB_UCI_SAVEDIR:-/tmp/.uci}
+
+# Set aside changes others staged (and not saved) for the configs we
+# change; put them back after. A run cut short leaves them in the stash,
+# so they are put back first.
+stash_others() {
+	local c
+	unstash_others
+	mkdir -p "$RUN_DIR/stash"
+	for c in $TOUCHED; do
+		[ -e "$SAVEDIR/$c" ] && mv "$SAVEDIR/$c" "$RUN_DIR/stash/$c"
+	done
+	return 0
+}
+unstash_others() {
+	local c
+	for c in $TOUCHED; do
+		[ -e "$RUN_DIR/stash/$c" ] || continue
+		uci -q revert "$c"   # only ours could be left staged
+		mkdir -p "$SAVEDIR"
+		mv "$RUN_DIR/stash/$c" "$SAVEDIR/$c"
+	done
+	return 0
+}
+
+# ---------------------------------------------------------------- settings
+
+# A network name: printable, at most 32 bytes (the Wi-Fi limit).
+clean_ssid() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -b1-32; }
+
+# A private IPv4 /24 with the router at .1: 10.x.y.1, 172.16-31.y.1,
+# 192.168.y.1. Prints the network prefix ("192.168.20") or fails.
+ip_prefix() {
+	printf '%s\n' "$1" | awk -F. '
+		NF != 4 { exit 1 }
+		{ for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || length($i) > 3 || $i > 255) exit 1 }
+		$4 != 1 { exit 1 }
+		!($1 == 10 || ($1 == 172 && $2 >= 16 && $2 <= 31) || ($1 == 192 && $2 == 168)) { exit 1 }
+		{ printf "%d.%d.%d\n", $1, $2, $3 }'
+}
 
 load_config() {
-	ENABLED=$(uci -q get "$CONFIG.main.enabled"); ENABLED=${ENABLED:-1}
-	INTERVAL=$(int_or "$(uci -q get "$CONFIG.main.interval")" 5)
-	[ "$INTERVAL" -ge 1 ] || INTERVAL=1
-	TARGET=$(uci -q get "$CONFIG.main.target"); TARGET=${TARGET:-1.1.1.1}
-	HISTORY_DAYS=$(int_or "$(uci -q get "$CONFIG.main.history_days")" 90)
-	[ "$HISTORY_DAYS" -ge 1 ] || HISTORY_DAYS=1
-	DATA_DIR=$(uci -q get "$CONFIG.main.data_dir"); DATA_DIR=${DATA_DIR:-/etc/commshub}
-	SECRET=$(uci -q get "${CONFIG}_auth.main.secret")
-	RUN_DIR=${COMMSHUB_RUN_DIR:-/var/run/commshub}
+	ENABLED=$(uci -q get "$CONFIG.main.enabled"); [ "$ENABLED" = 1 ] || ENABLED=0
+	SSID=$(clean_ssid "$(uci -q get "$CONFIG.main.ssid")"); SSID=${SSID:-Hey Neighbor}
+	IPADDR=$(uci -q get "$CONFIG.main.ipaddr"); IPADDR=${IPADDR:-192.168.20.1}
+	RADIO_2G=$(uci -q get "$CONFIG.main.radio_2g"); [ "$RADIO_2G" = 0 ] || RADIO_2G=1
+	RADIO_5G=$(uci -q get "$CONFIG.main.radio_5g"); [ "$RADIO_5G" = 0 ] || RADIO_5G=1
+	PREFIX=$(ip_prefix "$IPADDR")
 }
 
-# ------------------------------------------------------------------- storage
+settings_hash() { printf '%s|%s|%s|%s' "$SSID" "$IPADDR" "$RADIO_2G" "$RADIO_5G" | md5sum | cut -d' ' -f1; }
 
-today() { date +%Y-%m-%d; }
+# ------------------------------------------------------------ applied state
 
-ensure_store() {
-	mkdir -p "$DATA_DIR/readings" || return 1
-	DAY=$(today)
-	READINGS="$DATA_DIR/readings/$DAY.csv"
-	[ -s "$READINGS" ] || echo "$READINGS_HEADER" > "$READINGS"
+# Key=value lines: on, hash, at, ecm4/ecm6 (acceleration's state before).
+APPLIED() { echo "$STATE_DIR/applied"; }
+applied_get() { sed -n "s/^$1=//p" "$(APPLIED)" 2>/dev/null | tail -n 1; }
+applied_set() {
+	mkdir -p "$STATE_DIR"
+	{ grep -v "^$1=" "$(APPLIED)" 2>/dev/null; echo "$1=$2"; } > "$(APPLIED).new" && mv "$(APPLIED).new" "$(APPLIED)"
 }
 
-# Gzip finished days, remove days past the history that is kept. Dates are
-# compared as YYYYMMDD numbers: busybox `test` has no reliable string "<".
-tidy_store() {
-	local cutoff f name
-	cutoff=$(date -d "@$(( $(date +%s) - HISTORY_DAYS * 86400 ))" +%Y%m%d 2>/dev/null) || return 0
-	for f in "$DATA_DIR"/readings/*.csv*; do
-		[ -e "$f" ] || continue
-		name=${f##*/}; name=${name%%.*}
-		case $name in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) continue ;; esac
-		if [ "$(echo "$name" | tr -d -)" -lt "$cutoff" ]; then
-			rm -f "$f"
-		elif [ "$name" != "$DAY" ] && [ "${f%.gz}" = "$f" ]; then
-			gzip -f "$f"
+# ------------------------------------------------------------------ radios
+
+# The Wi-Fi radio for a band (2g, 5g), or nothing.
+radio_for() {
+	local d band
+	for d in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+		band=$(uci -q get "wireless.$d.band")
+		if [ -z "$band" ]; then
+			case $(uci -q get "wireless.$d.hwmode") in 11a) band=5g ;; 11b|11g) band=2g ;; esac
 		fi
+		[ "$band" = "$1" ] && { echo "$d"; return 0; }
+	done
+	return 1
+}
+
+# GL firmware names every Wi-Fi interface itself (wlan0, wlan01, ... on
+# radio wifi0); an interface without one does not come up there. Pick
+# wlan<N>8 for radio wifi<N> unless something else has it. On other
+# firmware no name is needed.
+ifname_for() {
+	local n want
+	uci -q show wireless | grep -q '\.ifname=' || return 0
+	n=${1#wifi}
+	case $n in ''|*[!0-9]*) return 0 ;; esac
+	for want in "wlan${n}8" "wlan${n}9" "wlan${n}7"; do
+		uci -q show wireless | grep -v '^wireless\.commshub' | grep -q "\.ifname='$want'$" || { echo "$want"; return 0; }
 	done
 }
 
-# ------------------------------------------------------------------- the check
+# ------------------------------------------------------------------- checks
 
-# do_measure -> sets RESULT to "loss_pct,avg_ms" and returns 0, or sets
-# FAIL_REASON and returns 1. Replace this with what your app measures.
-# Call it directly, not as $(do_measure): variables set in a command
-# substitution's subshell are lost.
-do_measure() {
-	local out
-	out=$(ping -c 3 -W 2 -q "$TARGET" 2>/dev/null | awk '
-		/packet loss/ { for (i = 1; i <= NF; i++) if ($i ~ /%$/) { sub(/%/, "", $i); loss = $i } }
-		/min\/avg\/max/ { split($0, a, "="); split(a[2], b, "/"); avg = b[2] + 0 }
-		END { if (loss != "") print loss "," avg }')
-	if [ -z "$out" ]; then
-		FAIL_REASON=no_answer
-		return 1
-	fi
-	RESULT=$out
+# Why the hub can't be switched on with these settings (empty: it can).
+# Sets PROBLEM and fails.
+check_settings() {
+	local s ip
+	PROBLEM=''
+	[ -n "$PREFIX" ] || { PROBLEM=bad_ipaddr; return 1; }
+	for s in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=interface$/\1/p'); do
+		case $s in commshub*|loopback) continue ;; esac
+		ip=$(uci -q get "network.$s.ipaddr") || continue
+		[ "$(printf '%s' "$ip" | cut -d. -f1-3)" = "$PREFIX" ] && { PROBLEM="ip_in_use:$s"; return 1; }
+	done
+	RADIOS=''
+	[ "$RADIO_2G" = 1 ] && radio_for 2g >/dev/null && RADIOS="$RADIOS 2g"
+	[ "$RADIO_5G" = 1 ] && radio_for 5g >/dev/null && RADIOS="$RADIOS 5g"
+	[ -n "$RADIOS" ] || { PROBLEM=no_radio; return 1; }
+	return 0
 }
 
-do_check() {
-	local ts
-	load_config
-	mkdir -p "$RUN_DIR" && chmod 700 "$RUN_DIR"
-	ensure_store || { log "cannot write to $DATA_DIR"; return 1; }
-	# One check at a time (the daemon and a click on "Check now"). Busybox
-	# flock has no -w (timeout): only -s -x -u -n.
-	exec 9> "$RUN_DIR/lock"
-	flock -x 9 || { log "could not lock $RUN_DIR/lock"; return 1; }
-	ts=$(date +%s)
-	FAIL_REASON=''; RESULT=''
-	if do_measure; then
-		echo "$ts,ok,,$RESULT" >> "$READINGS"
-	else
-		echo "$ts,failed,$(clean "${FAIL_REASON:-unknown}"),," >> "$READINGS"
-		log "check failed: $FAIL_REASON"
+# ----------------------------------------------------------- router changes
+
+our_sections() { # $1=config: the commshub* sections in it
+	uci -q show "$1" | sed -n "s/^$1\.\(commshub[A-Za-z0-9_]*\)=.*/\1/p"
+}
+
+sections_present() {
+	local b
+	UCI get network.commshub >/dev/null && UCI get network.commshub_br >/dev/null &&
+		UCI get dhcp.commshub >/dev/null && UCI get firewall.commshub >/dev/null || return 1
+	for b in $RADIOS; do UCI get "wireless.commshub$b" >/dev/null || return 1; done
+}
+
+remove_sections() {
+	local c s
+	for c in $TOUCHED; do
+		for s in $(our_sections "$c"); do UCI delete "$c.$s"; done
+	done
+}
+
+add_sections() {
+	local b dev ifn
+	UCI set network.commshub_br=device
+	UCI set network.commshub_br.name="$BRIDGE"
+	UCI set network.commshub_br.type=bridge
+	UCI set network.commshub_br.bridge_empty=1
+	UCI set network.commshub=interface
+	UCI set network.commshub.device="$BRIDGE"
+	UCI set network.commshub.proto=static
+	UCI set network.commshub.ipaddr="$IPADDR"
+	UCI set network.commshub.netmask=255.255.255.0
+	UCI set network.commshub.force_link=1
+
+	for b in $RADIOS; do
+		dev=$(radio_for "$b")
+		UCI set "wireless.commshub$b=wifi-iface"
+		UCI set "wireless.commshub$b.device=$dev"
+		UCI set "wireless.commshub$b.network=commshub"
+		UCI set "wireless.commshub$b.mode=ap"
+		UCI set "wireless.commshub$b.ssid=$SSID"
+		UCI set "wireless.commshub$b.encryption=none"
+		UCI set "wireless.commshub$b.isolate=1"
+		UCI set "wireless.commshub$b.hidden=0"
+		UCI set "wireless.commshub$b.disabled=0"
+		ifn=$(ifname_for "$dev")
+		[ -n "$ifn" ] && UCI set "wireless.commshub$b.ifname=$ifn"
+	done
+
+	UCI set dhcp.commshub=dhcp
+	UCI set dhcp.commshub.interface=commshub
+	UCI set dhcp.commshub.start=10
+	UCI set dhcp.commshub.limit=240
+	UCI set dhcp.commshub.leasetime="$LEASETIME"
+	UCI set dhcp.commshub.dhcpv4=server
+	UCI set dhcp.commshub.dhcpv6=disabled
+	UCI set dhcp.commshub.ra=disabled
+	UCI set dhcp.commshub.force=1
+
+	# Input: only DHCP and DNS reach the router. Forward: nothing yet (no
+	# forwarding section, so no way out to the internet or the household
+	# LAN).
+	UCI set firewall.commshub=zone
+	UCI set firewall.commshub.name=commshub
+	UCI set firewall.commshub.network=commshub
+	UCI set firewall.commshub.input=REJECT
+	UCI set firewall.commshub.output=ACCEPT
+	UCI set firewall.commshub.forward=REJECT
+	UCI set firewall.commshub_dhcp=rule
+	UCI set firewall.commshub_dhcp.name=Comms-Hub-DHCP
+	UCI set firewall.commshub_dhcp.src=commshub
+	UCI set firewall.commshub_dhcp.proto=udp
+	UCI set firewall.commshub_dhcp.dest_port=67-68
+	UCI set firewall.commshub_dhcp.target=ACCEPT
+	UCI set firewall.commshub_dns=rule
+	UCI set firewall.commshub_dns.name=Comms-Hub-DNS
+	UCI set firewall.commshub_dns.src=commshub
+	UCI set firewall.commshub_dns.proto='tcp udp'
+	UCI set firewall.commshub_dns.dest_port=53
+	UCI set firewall.commshub_dns.target=ACCEPT
+}
+
+commit_all() { local c; for c in $TOUCHED; do UCI commit "$c" || return 1; done; }
+
+# Restart what reads the changed configs. Wi-Fi restarts: the household
+# networks drop for a few seconds. Tests whose container has no network
+# stack to restart skip this: COMMSHUB_NO_RELOAD=1, or the file
+# $RUN_DIR/no-reload (in RAM) for the runs the web pages start.
+reload_router() {
+	[ "${COMMSHUB_NO_RELOAD:-}" = 1 ] || [ -e "$RUN_DIR/no-reload" ] && return 0
+	/etc/init.d/network reload >/dev/null 2>&1
+	if command -v wifi >/dev/null 2>&1; then
+		# GL's Qualcomm firmware: "wifi reload" is only a network reload,
+		# which starts new Wi-Fi interfaces but never removes deleted ones
+		# (the open network kept broadcasting after "off"), and restarting
+		# one radio ("wifi up wifi1") breaks the 5 + 6 GHz multi-link home
+		# network, whose links must come up together. A full "wifi" restarts
+		# every radio at once from the config, as GL's own panel does.
+		if uci -q show wireless | grep -q "\.type='qcawificfg80211'$"; then
+			wifi >/dev/null 2>&1
+		else
+			wifi reload >/dev/null 2>&1
+		fi
 	fi
-	tidy_store
+	/etc/init.d/firewall reload >/dev/null 2>&1
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+	return 0
+}
+
+# --------------------------------------------------- hardware acceleration
+
+# GL's own switch if it has one (gl_ipv6 uses it), else Qualcomm's.
+ecm_file() {
+	local f
+	for f in "$ECM_DIR/gl_front_end_ipv${1}_stop" "$ECM_DIR/front_end_ipv${1}_stop"; do
+		[ -e "$f" ] && { echo "$f"; return 0; }
+	done
+	return 1
+}
+
+# Pause acceleration for IPv4 and IPv6 (keeping what it was the first
+# time), then drop the flows it already holds so they go through the
+# firewall too.
+ecm_pause() {
+	local v f cur flushed=''
+	for v in 4 6; do
+		f=$(ecm_file "$v") || continue
+		read -r cur < "$f" 2>/dev/null
+		[ -n "$(applied_get "ecm$v")" ] || applied_set "ecm$v" "${cur:-0}"
+		[ "$cur" = 1 ] && continue
+		echo 1 > "$f" 2>/dev/null && flushed=1
+	done
+	[ -n "$flushed" ] && [ -e "$ECM_DIR/ecm_db/defunct_all" ] && echo 1 > "$ECM_DIR/ecm_db/defunct_all" 2>/dev/null
+	return 0
+}
+
+ecm_restore() {
+	local v f prev
+	for v in 4 6; do
+		prev=$(applied_get "ecm$v")
+		[ -n "$prev" ] || continue
+		f=$(ecm_file "$v") && echo "$prev" > "$f" 2>/dev/null
+	done
+	return 0
+}
+
+ecm_paused() {
+	local f cur
+	f=$(ecm_file 4) || return 1
+	read -r cur < "$f" 2>/dev/null
+	[ "$cur" = 1 ]
+}
+
+# ------------------------------------------------------------------- apply
+
+result() { # ok | failed:<reason>
+	mkdir -p "$RUN_DIR"
+	echo "$(date +%s) $1" > "$RUN_DIR/result"
+}
+
+# Make the router match the setting. $1=revert: switch off whatever the
+# setting says (package removal). One at a time; $2=try: give up at once
+# if another is running (the daemon's check).
+do_apply() {
+	local rc
+	load_config
+	mkdir -p "$RUN_DIR" "$STATE_DIR" && chmod 700 "$RUN_DIR"
+	exec 9> "$RUN_DIR/lock"
+	if [ "$2" = try ]; then flock -n 9 || return 0; else flock -x 9 || return 1; fi
+	stash_others
+	apply_locked "$1"; rc=$?
+	unstash_others
+	return $rc
+}
+
+apply_locked() {
+	local want hash c
+	want=$ENABLED; [ "$1" = revert ] && want=0
+
+	if [ "$want" = 1 ]; then
+		if ! check_settings; then
+			log "not switched on: $PROBLEM"
+			result "failed:$PROBLEM"
+			return 1
+		fi
+		hash=$(settings_hash)
+		if [ "$(applied_get on)" = 1 ] && [ "$(applied_get hash)" = "$hash" ] && sections_present; then
+			ecm_pause
+			# Settings put back after a failed change: clear the failure.
+			grep -q ' failed:' "$RUN_DIR/result" 2>/dev/null && result ok
+			return 0
+		fi
+		# Written down before anything changes, so a power cut half way
+		# still leaves a record of what to undo.
+		applied_set on 1
+		applied_set at "$(date +%s)"
+		remove_sections
+		add_sections
+		if ! commit_all; then
+			log "could not save the router settings"
+			result failed:commit
+			return 1
+		fi
+		applied_set hash "$hash"
+		ecm_pause
+		reload_router
+		log "switched on: \"$SSID\" on$RADIOS, $PREFIX.0/24"
+		result ok
+	else
+		if [ "$(applied_get on)" = 1 ] || [ -n "$(for c in $TOUCHED; do our_sections "$c"; done)" ]; then
+			remove_sections
+			commit_all || { log "could not save the router settings"; result failed:commit; return 1; }
+			ecm_restore
+			rm -f "$(APPLIED)"
+			reload_router
+			log "switched off"
+			result ok
+		else
+			ecm_restore
+			rm -f "$(APPLIED)"
+		fi
+	fi
+	return 0
+}
+
+# on/off: store the setting, then apply in the background so the web page
+# (whose own connection may drop with the Wi-Fi) is answered at once.
+do_switch() {
+	if ! uci -q set "$CONFIG.main.enabled=$1" || ! uci -q commit "$CONFIG"; then
+		echo '{"ok":false}'
+		return 1
+	fi
+	mkdir -p "$RUN_DIR"
+	if [ "${COMMSHUB_FOREGROUND:-}" = 1 ]; then
+		do_apply
+	else
+		# Fully detached (its own session, no open descriptors): rpcd and
+		# the GL panel's runner end what they start, and wait on an open
+		# stdout. start-stop-daemon writes the pid for status' "busy".
+		rm -f "$RUN_DIR/busy"
+		if command -v start-stop-daemon >/dev/null 2>&1; then
+			start-stop-daemon -S -b -m -p "$RUN_DIR/busy" -x /usr/bin/commshub -- apply
+		else
+			/usr/bin/commshub apply </dev/null >/dev/null 2>&1 &
+			echo $! > "$RUN_DIR/busy"
+		fi
+	fi
+	echo '{"ok":true}'
+}
+
+busy() {
+	local pid
+	read -r pid 2>/dev/null < "$RUN_DIR/busy" || return 1
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+# ----------------------------------------------------------------- status
+
+# Devices on the hub's Wi-Fi now (null when it can't be counted). GL's
+# Qualcomm driver tells iw nothing about stations (0 even on the home
+# network); its wlanconfig lists each one on a line starting with the MAC.
+stations() {
+	local b ifn n=0 any=''
+	for b in 2g 5g; do
+		ifn=$(uci -q get "wireless.commshub$b.ifname") || continue
+		if command -v wlanconfig >/dev/null 2>&1; then
+			n=$(( n + $(wlanconfig "$ifn" list sta 2>/dev/null | grep -cE '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}') ))
+		elif command -v iw >/dev/null 2>&1; then
+			n=$(( n + $(iw dev "$ifn" station dump 2>/dev/null | grep -c '^Station') ))
+		else
+			continue
+		fi
+		any=1
+	done
+	[ -n "$any" ] && echo "$n"
+}
+
+leases() {
+	[ -n "$PREFIX" ] || { echo 0; return; }
+	awk -v p="$PREFIX." 'index($3, p) == 1 { n++ } END { print n + 0 }' "$LEASES" 2>/dev/null || echo 0
+}
+
+do_status() {
+	local on res at reason radios='' b sep=''
+	load_config
+	# On once the change is complete (hash is written last), not while it
+	# is half made.
+	on=0; [ "$(applied_get on)" = 1 ] && [ -n "$(applied_get hash)" ] && on=1
+	read -r at res 2>/dev/null < "$RUN_DIR/result"
+	reason=''; case $res in failed:*) reason=${res#failed:} ;; esac
+	for b in 2g 5g; do
+		uci -q get "wireless.commshub$b" >/dev/null || continue
+		radios="$radios$sep$(json_str "$b")"; sep=,
+	done
+	printf '{"version":%s,"enabled":%s,"on":%s,"busy":%s,"ssid":%s,"ipaddr":%s,"network":%s,"radios":[%s],' \
+		"$(json_str "$VERSION")" "$(json_bool "$ENABLED")" "$(json_bool "$on")" "$(busy && echo true || echo false)" \
+		"$(json_str "$SSID")" "$(json_str "$IPADDR")" "$(json_str "${PREFIX:+$PREFIX.0/24}")" "$radios"
+	printf '"stations":%s,"leases":%s,"accel_paused":%s,"since":%s,"result_at":%s,"problem":%s}\n' \
+		"$(json_num "$( [ "$on" = 1 ] && stations)")" "$(json_num "$( [ "$on" = 1 ] && leases || echo 0)")" \
+		"$(ecm_paused && echo true || echo false)" "$(json_num "$(applied_get at)")" "$(json_num "$at")" "$(json_str "$reason")"
 }
 
 # ------------------------------------------------------------------- daemon
 
-uptime_s() { local u; read -r u _ < /proc/uptime; echo "${u%.*}"; }
-
-# Interruptible sleep (lets the TERM trap run straight away).
 nap() { sleep "$1" & SLEEP_PID=$!; wait "$SLEEP_PID"; }
 
-# The router has no battery-backed clock: until NTP has set the time a
-# reading would carry the wrong date. The ntp hotplug (shipped with
-# dnsmasq) leaves this flag once the time is valid; without it, give NTP
-# ten minutes.
-time_synced() {
-	[ -e /var/state/dnsmasqsec ] && return 0
-	[ "$(uptime_s)" -ge 600 ]
-}
-
+# Every minute: make the router match the setting. After a reboot this
+# pauses acceleration again (it is not saved), and it puts back hub
+# sections another program removed.
 do_daemon() {
-	local base="" up due
-	SLEEP_PID=""; CHECK_PID=""
-	trap 'kill $SLEEP_PID $CHECK_PID 2>/dev/null; rm -f "$RUN_DIR/next"; exit 0' INT TERM
-	load_config
-	mkdir -p "$RUN_DIR" && chmod 700 "$RUN_DIR"
+	SLEEP_PID=''
+	trap 'kill $SLEEP_PID 2>/dev/null; exit 0' INT TERM
 	while :; do
-		# Settings are re-read every minute, so changes apply even when
-		# procd's config trigger does not restart us.
-		load_config
-		if [ "$ENABLED" != 1 ] || ! time_synced; then
-			rm -f "$RUN_DIR/next"; base=""
-			nap 60
-			continue
-		fi
-		# The schedule runs on the router's uptime, so a clock step (NTP
-		# after boot) can neither stall it nor cause a burst of checks.
-		up=$(uptime_s)
-		[ -n "$base" ] || base=$(( up - INTERVAL * 60 ))
-		due=$(( base + INTERVAL * 60 ))
-		if [ "$up" -lt "$due" ]; then
-			echo $(( $(date +%s) + due - up )) > "$RUN_DIR/next"
-			nap $(( due - up > 60 ? 60 : due - up ))
-			continue
-		fi
-		base=$up
-		( do_check ) >/dev/null 2>&1 &
-		CHECK_PID=$!
-		wait "$CHECK_PID"
-		CHECK_PID=""
+		( do_apply '' try ) >/dev/null 2>&1
+		nap 60
 	done
-}
-
-# ------------------------------------------------------------ web interface
-
-all_readings() {
-	local f
-	for f in "$DATA_DIR"/readings/*.csv*; do
-		[ -e "$f" ] || continue
-		case $f in *.gz) gzip -dc "$f" ;; *) cat "$f" ;; esac | sed 1d
-	done
-}
-
-do_status() {
-	local last next
-	load_config
-	last=$(all_readings 2>/dev/null | tail -n 1)
-	read -r next 2>/dev/null < "$RUN_DIR/next"
-	printf '{"version":%s,"enabled":%s,"interval":%s,"target":%s,"secret_set":%s,"next":%s,"last":%s}\n' \
-		"$(json_str "$VERSION")" "$( [ "$ENABLED" = 1 ] && echo true || echo false)" "$(json_num "$INTERVAL")" \
-		"$(json_str "$TARGET")" "$( [ -n "$SECRET" ] && echo true || echo false)" "$(json_num "$next")" "$(json_str "$last")"
-}
-
-# Readings with SINCE <= ts <= UNTIL as CSV text inside JSON (the pages
-# parse it; JSON-escaping one string is far cheaper than building objects
-# in shell).
-do_data() {
-	local since until
-	load_config
-	since=$(int_or "$1" 0); until=$(int_or "$2" 9999999999)
-	printf '{"header":%s,"csv":' "$(json_str "$READINGS_HEADER")"
-	all_readings 2>/dev/null | awk -F, -v s="$since" -v u="$until" '$1 >= s && $1 <= u' |
-		sed 's/\\/\\\\/g; s/"/\\"/g' | awk 'BEGIN { printf "\"" } { printf "%s\\n", $0 } END { printf "\"" }'
-	echo '}'
-}
-
-do_set_secret() {
-	local s
-	IFS= read -r s || [ -n "$s" ] || s=""
-	touch /etc/config/${CONFIG}_auth
-	chmod 600 /etc/config/${CONFIG}_auth
-	uci -q get "${CONFIG}_auth.main" >/dev/null || uci set "${CONFIG}_auth.main=auth"
-	uci set "${CONFIG}_auth.main.secret=$s"
-	uci commit "${CONFIG}_auth"
-	chmod 600 /etc/config/${CONFIG}_auth
-	echo '{"ok":true}'
-}
-
-do_clear() {
-	load_config
-	rm -rf "$DATA_DIR/readings"
-	echo '{"ok":true}'
 }
 
 # COMMSHUB_LIB=1: only define the functions (for tests).
 [ "${COMMSHUB_LIB:-}" = 1 ] && return 0 2>/dev/null
 
 case "$1" in
-	check) do_check ;;
-	daemon) do_daemon ;;
+	on) do_switch 1 ;;
+	off) do_switch 0 ;;
+	apply) do_apply ;;
+	revert)
+		uci -q set "$CONFIG.main.enabled=0" && uci -q commit "$CONFIG"
+		do_apply revert
+		;;
 	status) do_status ;;
-	data) do_data "$2" "$3" ;;
-	set-secret) do_set_secret ;;
-	clear) do_clear ;;
+	daemon) do_daemon ;;
 	*)
-		echo "usage: commshub check|daemon|status|data SINCE [UNTIL]|set-secret|clear" >&2
+		echo "usage: commshub on|off|apply|revert|status|daemon" >&2
 		exit 2
 		;;
 esac

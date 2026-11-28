@@ -8,16 +8,15 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-commshub
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=1
+PKG_RELEASE:=3
 PKG_LICENSE:=MIT
 
-LUCI_TITLE:=Comms Hub - Turns a GL.iNet / OpenWrt router into a neighborhood emergency hub: an open, filtered Wi-Fi network for texting, calling and email, with a cached local information page.
+LUCI_TITLE:=Comms Hub - a neighborhood emergency hub: open, filtered Wi-Fi for texting, calling and email
 LUCI_DEPENDS:=+luci-base
 LUCI_PKGARCH:=all
 
 define Package/luci-app-commshub/conffiles
 /etc/config/commshub
-/etc/config/commshub_auth
 endef
 
 include ../../luci.mk

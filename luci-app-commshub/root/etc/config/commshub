@@ -1,6 +1,7 @@
 
 config commshub 'main'
-	option enabled '1'
-	option interval '5'
-	option target '1.1.1.1'
-	option history_days '90'
+	option enabled '0'
+	option ssid 'Hey Neighbor'
+	option ipaddr '192.168.20.1'
+	option radio_2g '1'
+	option radio_5g '1'

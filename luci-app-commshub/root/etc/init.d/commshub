@@ -1,13 +1,13 @@
 #!/bin/sh /etc/rc.common
-# Comms Hub scheduler service
+# Comms Hub service: keeps the router matching the hub's on/off setting.
 # shellcheck shell=dash disable=SC2034
 
 START=99
 STOP=10
 USE_PROCD=1
 
-# The instance always runs (it idles while disabled) and is restarted by
-# procd whenever /etc/config/commshub changes, so new settings apply at once.
+# The instance always runs (it only checks, once a minute, while the hub
+# is off) and is restarted by procd whenever /etc/config/commshub changes.
 start_service() {
 	procd_open_instance
 	procd_set_param command /usr/bin/commshub daemon

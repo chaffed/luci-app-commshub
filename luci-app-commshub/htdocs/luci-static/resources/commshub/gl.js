@@ -137,9 +137,9 @@
 	}
 
 	/* The views call the rpcd object luci.commshub; the panel module has the
-	 * same methods, two under names the panel does not write to its log. */
-	var METHODS = { status: 'get_status', data: 'get_data' };
-	var SECONDS = { check: 100, data: 70 };
+	 * same methods, status under a name the panel does not write to its log. */
+	var METHODS = { status: 'get_status' };
+	var SECONDS = { 'switch': 25 };
 	var rpc = {
 		declare: function(o) {
 			var names = o.params || [];
@@ -230,63 +230,57 @@
 		'background:var(--background-card);color:var(--text-regular);min-width:240px}.app-field-error{color:var(--error);font-size:12px}',
 		'.app-note{padding:8px 12px;border-radius:4px;margin-bottom:8px;background:var(--background-content)}.app-note.warning{color:var(--error)}',
 		'#app-modal{position:fixed;inset:0;background:rgba(0,0,0,.3);display:flex;align-items:center;justify-content:center}#app-modal[hidden]{display:none}',
-		'.app-modal-box{background:var(--background-card);padding:16px 20px;border-radius:8px;max-width:480px}'
+		'.app-modal-box{background:var(--background-card);padding:16px 20px;border-radius:8px;max-width:480px}.right{text-align:right}',
+		'.cbi-button-negative{background:var(--error)}.cbi-button:not(.cbi-button-action):not(.cbi-button-negative){background:var(--background-content);color:var(--text-regular)}',
+		'.app-row{margin-bottom:14px}.app-desc,.commshub-hint{color:var(--text-hint);font-size:12px;margin-top:4px}.app-check{display:flex;align-items:center;gap:6px}',
+		'.app-check input{min-width:0}.commshub-problem{color:var(--error)}.commshub-state{font-size:16px}',
+		'@media (max-width:600px){input,select{min-width:0;width:100%;box-sizing:border-box}}'
 	].join('');
 
 	/* ----------------------------------------------------------- settings -- */
 
-	/* Every setting the panel's form offers. Keep in step with LuCI's
-	 * settings.js and FIELDS in the panel module (tests/settings.test.js). */
-	function sections() {
-		return [
-			{ key: 'enabled', type: 'flag', label: _('Check on a schedule') },
-			{ key: 'interval', type: 'select', label: _('Check every'), options: [ [ '1', _('1 minute') ], [ '5', _('5 minutes') ], [ '15', _('15 minutes') ], [ '60', _('60 minutes') ] ] },
-			{ key: 'target', type: 'text', label: _('Host to check'), placeholder: '1.1.1.1' },
-			{ key: 'history_days', type: 'text', label: _('Keep history for (days)'), placeholder: '90' },
-			{ key: 'secret', type: 'password', label: _('Secret') }
-		];
-	}
-
+	/* The panel's own Settings form, drawn from the schema in common.js,
+	 * which LuCI's settings.js is drawn from too. Values go to set_config,
+	 * which checks them again (FIELDS in the panel module). */
 	function renderSettings(page) {
-		return Promise.all([ call('get_config'), call('get_status') ]).then(function(got) {
-			var cfg = (got[0] && !Array.isArray(got[0].config) && got[0].config) || {}, st = got[1] || {};
-			var inputs = {}, errors = {};
-			var form = E('form', { 'class': 'app-card' }, sections().map(function(f) {
-				var el;
+		return Promise.all([ requireModule(APP + '.common'), call('get_config') ]).then(function(got) {
+			var app = got[0], cfg = (got[1] && !Array.isArray(got[1].config) && got[1].config) || {};
+			var fields = app.schema(), inputs = {}, errors = {};
+
+			var form = E('form', { 'class': 'app-card' }, fields.map(function(f) {
+				var el, id = 'app-f-' + f.key, v = cfg[f.key] != null ? cfg[f.key] : f.def;
 				if (f.type === 'flag') {
-					el = E('input', { type: 'checkbox' });
-					el.checked = (cfg[f.key] || '1') === '1';
-				} else if (f.type === 'select') {
-					el = E('select', {}, f.options.map(function(o) { return E('option', { value: o[0] }, [ o[1] ]); }));
-					el.value = cfg[f.key] || f.options[1][0];
+					el = E('input', { type: 'checkbox', id: id });
+					el.checked = v === '1';
 				} else {
-					el = E('input', { type: f.type === 'password' ? 'password' : 'text', autocomplete: 'off',
-						placeholder: f.type === 'password' ? (st.secret_set ? _('(saved)') : '') : f.placeholder || '' });
-					/* Write-only: a saved secret is never put back in the field. */
-					el.value = f.type === 'password' ? '' : (cfg[f.key] || '');
+					el = E('input', { type: 'text', id: id, autocomplete: 'off', placeholder: f.def || '' });
+					el.value = v;
 				}
 				inputs[f.key] = el;
 				errors[f.key] = E('div', { 'class': 'app-field-error' });
-				return E('div', {}, [ E('label', {}, [ f.label ]), el, errors[f.key] ]);
+				var desc = f.desc ? E('div', { 'class': 'app-desc' }, [ f.desc ]) : '';
+				return E('div', { 'class': 'app-row' }, f.type === 'flag'
+					? [ E('label', { 'class': 'app-check' }, [ el, ' ', f.label ]), desc, errors[f.key] ]
+					: [ E('label', { 'for': id }, [ f.label ]), el, desc, errors[f.key] ]);
 			}).concat([ E('p', {}, [ E('button', { 'class': 'app-btn', type: 'submit' }, [ _('Save') ]) ]) ]));
 
 			form.addEventListener('submit', function(ev) {
 				ev.preventDefault();
-				var values = {};
-				Object.keys(errors).forEach(function(k) { errors[k].textContent = ''; });
-				sections().forEach(function(f) {
-					if (f.type === 'password') return;
-					values[f.key] = f.type === 'flag' ? (inputs[f.key].checked ? '1' : '0') : inputs[f.key].value;
+				var values = {}, bad = false;
+				fields.forEach(function(f) {
+					errors[f.key].textContent = '';
+					values[f.key] = f.type === 'flag' ? (inputs[f.key].checked ? '1' : '0')
+						: (f.kind === 'ssid' ? inputs[f.key].value : inputs[f.key].value.trim());
+					var c = app.checkValue(f, values[f.key]);
+					if (c !== true) { errors[f.key].textContent = c; bad = true; }
 				});
+				if (bad) { resize(); return; }
 				call('set_config', { values: values }).then(function() {
-					var s = inputs.secret.value;
-					return s ? call('set_secret', { secret: s }).then(function() { inputs.secret.value = ''; inputs.secret.placeholder = _('(saved)'); }) : null;
-				}).then(function() {
 					note(_('Settings saved.'), 'info');
 				}).catch(function(e) {
 					if (e.field && errors[e.field]) errors[e.field].textContent = e.message;
 					note(_('Not saved: %s').format(e.message), 'warning');
-				});
+				}).then(resize);
 			});
 			page.replaceChildren(E('h2', {}, [ _('Settings') ]), form);
 		});

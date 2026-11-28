@@ -4,4 +4,5 @@
 -- set_config checks its own arguments (/usr/lib/oui-httpd/rpc/commshub),
 -- so a network name may hold an apostrophe, a comma or an accent.
 -- SPDX-License-Identifier: MIT
-return { set_config = true }
+-- post_bulletin checks its own text the same way (any language, quotes).
+return { set_config = true, post_bulletin = true }

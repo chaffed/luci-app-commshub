@@ -52,6 +52,9 @@ jobs:
       - name: Prepared and Emergency modes (real dnsmasq-full and nftables)
         run: sh tests/emergency.test.sh
 
+      - name: The news page (weather and incident feeds from a stand-in server)
+        run: sh tests/info.test.sh
+
       - name: The offline library (real kiwix-serve against a stand-in for Kiwix's servers)
         run: sh tests/library.test.sh
 

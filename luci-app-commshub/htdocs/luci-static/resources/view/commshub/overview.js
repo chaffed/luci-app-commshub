@@ -97,6 +97,64 @@ return view.extend({
 		return E('div', { 'class': 'cbi-section', 'id': 'commshub-emergency-section' }, rows);
 	},
 
+	/* The news page: bulletins, weather, incidents. */
+	renderInfo: function(st, refresh) {
+		var self = this, info = st.info || {}, rows = [];
+		var names = { alerts: _('Weather alerts'), forecast: _('Forecast'), incidents: _('Evacuations, shelters, fires and roads') };
+		var why = { unreachable: _('could not reach the source (no internet?)'), bad_answer: _('the source sent something unexpected') };
+		rows.push(E('h3', {}, [ _('News page') ]));
+		rows.push(E('p', { 'class': 'commshub-hint' }, [ st.on
+			? _('Neighbors open it from the welcome page (or at %s/info.html). Sources are fetched only while this router has internet.').format(st.hub_name)
+			: _('Shown on Hey Neighbor while the hub is on.') ]));
+		var configured = (info.sources || []).filter(function(x) { return x.configured; });
+		if (!configured.length)
+			rows.push(E('p', {}, [ _('No weather or incident sources yet: set them in Settings.') ]));
+		else
+			rows.push(E('table', { 'class': 'table', 'id': 'commshub-sources' }, configured.map(function(x) {
+				var problem = x.problem ? (x.problem.indexOf('partial:') === 0 ? _('some feeds did not answer: %s').format(x.problem.substring(8)) : (why[x.problem] || x.problem)) : '';
+				return E('tr', { 'class': 'tr' }, [
+					E('td', { 'class': 'td' }, [ E('strong', {}, [ names[x.name] || x.name ]) ]),
+					E('td', { 'class': 'td' }, [ x.last_ok ? _('Updated %s').format(app.when(x.last_ok)) : _('Not fetched yet') ]),
+					E('td', { 'class': 'td' }, [ problem ? E('span', { 'class': 'commshub-problem' }, [ _('Last try failed: %s').format(problem) ])
+						: (x.last_ok ? (x.items === 1 ? _('1 item') : _('%d items').format(x.items || 0)) : '') ])
+				]);
+			})));
+		if (configured.length)
+			rows.push(E('p', {}, [ E('button', { 'class': 'cbi-button', 'id': 'commshub-refresh', 'click': ui.createHandlerFn(self, function() {
+				return app.callRefreshInfo().then(function() {
+					ui.addNotification(null, E('p', {}, [ _('Fetching now; this takes up to a minute.') ]), 'info');
+					window.setTimeout(function() { refresh().catch(function() {}); }, 15000);
+				});
+			}) }, [ _('Fetch now') ]) ]));
+
+		rows.push(E('h4', {}, [ _('Bulletins') ]));
+		rows.push(E('p', { 'class': 'commshub-hint' }, [ _('Time, source, one fact, one action. For example: "County: water at the fairgrounds until 6 PM. Bring containers." Remove a bulletin once it is out of date.') ]));
+		var list = info.bulletins || [];
+		if (list.length)
+			rows.push(E('table', { 'class': 'table', 'id': 'commshub-bulletins' }, list.map(function(b) {
+				return E('tr', { 'class': 'tr' }, [
+					E('td', { 'class': 'td' }, [ app.when(b.time) ]),
+					E('td', { 'class': 'td' }, [ b.source ? E('strong', {}, [ b.source + ': ' ]) : '', b.text ]),
+					E('td', { 'class': 'td' }, [ E('button', { 'class': 'cbi-button cbi-button-negative', 'data-bulletin': b.id, 'click': ui.createHandlerFn(self, function() {
+						return app.callRemoveBulletin(String(b.id)).then(refresh);
+					}) }, [ _('Remove') ]) ])
+				]);
+			})));
+		var src = E('input', { 'type': 'text', 'id': 'commshub-bulletin-source', 'placeholder': _('Source (County, PUD, …)'), 'maxlength': '60', 'style': 'width:12em' });
+		var text = E('input', { 'type': 'text', 'id': 'commshub-bulletin-text', 'placeholder': _('The bulletin'), 'maxlength': '300', 'style': 'width:28em;max-width:100%' });
+		rows.push(E('p', {}, [ src, ' ', text, ' ', E('button', { 'class': 'cbi-button cbi-button-action', 'id': 'commshub-post', 'click': ui.createHandlerFn(self, function() {
+			if (!text.value.trim()) return;
+			return app.callPostBulletin(src.value.trim(), text.value.trim()).then(function(r) {
+				if (!r || !r.ok) throw new Error(r && r.reason === 'clock' ? _('the router\'s clock is not set yet') : _('the router did not save it'));
+				text.value = '';
+				return refresh();
+			}).catch(function(e) {
+				ui.addNotification(null, E('p', {}, [ _('Not posted: %s').format(String(e.message || e)) ]), 'warning');
+			});
+		}) }, [ _('Post') ]) ]));
+		return E('div', { 'class': 'cbi-section', 'id': 'commshub-info' }, rows);
+	},
+
 	/* The offline library: Kiwix archives on the USB drive. */
 	renderLibrary: function(st, refresh) {
 		var self = this, lib = st.library || {}, rows = [], busy = !!lib.job;
@@ -171,7 +229,7 @@ return view.extend({
 	},
 
 	render: function(st) {
-		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {}), libBox = E('div', {}), emBox = E('div', {});
+		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {}), libBox = E('div', {}), emBox = E('div', {}), infoBox = E('div', {});
 		var current = st || {};
 
 		var draw = function(s) {
@@ -180,6 +238,9 @@ return view.extend({
 			btnBox.replaceChildren(self.renderButton(current, flip));
 			libBox.replaceChildren(self.renderLibrary(current, refresh));
 			emBox.replaceChildren(self.renderEmergency(current, refresh));
+			/* Don't redraw under the operator's typing. */
+			var typing = document.activeElement && /^commshub-bulletin-/.test(document.activeElement.id || '');
+			if (!typing) infoBox.replaceChildren(self.renderInfo(current, refresh));
 		};
 		var refresh = function() { return app.callStatus().then(draw); };
 
@@ -210,12 +271,14 @@ return view.extend({
 		btnBox.replaceChildren(this.renderButton(current, flip));
 		libBox.replaceChildren(this.renderLibrary(current, refresh));
 		emBox.replaceChildren(this.renderEmergency(current, refresh));
+		infoBox.replaceChildren(this.renderInfo(current, refresh));
 		poll.add(function() { return refresh().catch(function() {}); }, 5);
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, [ _('Comms Hub') ]),
 			E('div', { 'class': 'cbi-section' }, [ box, btnBox ]),
 			emBox,
+			infoBox,
 			libBox
 		]);
 	},

@@ -174,6 +174,18 @@ async function waitFor(fn, ms) {
 		await page.click('button[data-allow="example-county.gov"]');
 		ok(await waitFor(function() { return router('uci -q get commshub.main.allow_extra || true').trim() === 'example-county.gov'; }, 15000),
 			'LuCI: Allow adds a refused name to the extra allowed names');
+
+		/* A bulletin: posted in LuCI, on both pages as text. */
+		router('mkdir -p /var/state && touch /var/state/dnsmasqsec');
+		await page.fill('#commshub-bulletin-source', 'County');
+		await page.fill('#commshub-bulletin-text', 'Water at the fairgrounds until 6 PM. ' + MARKUP);
+		await page.click('#commshub-post');
+		await page.waitForSelector('#commshub-bulletins >> text=Water at the fairgrounds', { timeout: 15000 });
+		ok(true, 'LuCI: a bulletin is posted and listed');
+		var news = (await fetchRaw(HUB + '/info.html', '192.168.20.1')).body, home = (await fetchRaw(HUB + '/', '192.168.20.1')).body;
+		ok(news.indexOf('Water at the fairgrounds until 6 PM. &lt;img src=x') >= 0 && home.indexOf('Water at the fairgrounds') >= 0 && news.indexOf('<img') < 0,
+			'the bulletin is on the news page and the welcome page, as text');
+		ok(!(await page.evaluate(function() { return window.__x; })), 'LuCI: the bulletin\'s markup does not run');
 		await page.screenshot({ path: path.join(SHOTS, 'luci-on.png') });
 
 		router('uci set commshub.main.ssid=\'' + MARKUP + '\' && uci commit commshub && COMMSHUB_NO_RELOAD=1 commshub apply');
@@ -218,6 +230,9 @@ async function waitFor(fn, ms) {
 		await frame.waitForSelector('text="The hub is on."', { timeout: 15000 });
 		ok(await frame.isVisible('text=Joe\'s "Wi-Fi"'), 'GL panel: the Overview runs inside the panel and shows the network');
 		await page.screenshot({ path: path.join(SHOTS, 'gl-on.png'), fullPage: true });
+		await frame.waitForSelector('#commshub-bulletins >> text=Water at the fairgrounds', { timeout: 15000 });
+		await frame.click('button[data-bulletin]');
+		ok(await waitFor(function() { return router('cat /etc/commshub/bulletins 2>/dev/null || true').indexOf('fairgrounds') < 0; }, 10000), 'GL panel: a bulletin can be removed');
 		await frame.waitForSelector('text="Emergency mode is on."', { timeout: 15000 });
 		await frame.click('#commshub-emergency');
 		await frame.waitForSelector('text=Switch Emergency mode off?', { timeout: 5000 });

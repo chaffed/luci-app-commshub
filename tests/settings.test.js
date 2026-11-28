@@ -91,6 +91,18 @@ var domainCases = [ [ '', true ], [ 'county.example.gov', true ], [ 'a.example.o
 eq(domainCases.map(function(c) { return app.checkValue(byKey.allow_extra, c[0]) === true; }), domainCases.map(function(c) { return c[1]; }),
 	'the page accepts only DNS names (with a dot) in the extra allowed names');
 
+var infoCases = {
+	nws_zone: [ [ '', true ], [ 'ORC039', true ], [ 'ORZ118', true ], [ 'orc039', false ], [ 'ORC039;reboot', false ], [ 'ORX039', false ] ],
+	nws_grid: [ [ '', true ], [ 'PQR/85,39', true ], [ 'PQR/85,39;id', false ], [ 'PQ/85,39', false ], [ 'PQR/85', false ] ],
+	info_contact: [ [ '', true ], [ 'hub@example.org', true ], [ 'a.b+c@mail.example.co', true ], [ 'x@y.org) $(id', false ], [ 'no-at.example.org', false ] ],
+	incidents_box: [ [ '', true ], [ '-124.25,43.40,-121.75,44.30', true ], [ '-124.25, 43.40, -121.75, 44.30', true ], [ '-121,43,-124,44', false ],
+		[ '-124,43,-121', false ], [ '-124,43,-121,44;id', false ], [ '-190,43,-121,44', false ] ]
+};
+Object.keys(infoCases).forEach(function(k) {
+	eq(infoCases[k].map(function(c) { return app.checkValue(byKey[k], c[0]) === true; }), infoCases[k].map(function(c) { return c[1]; }),
+		'the page checks ' + k + ' as the module and backend do');
+});
+
 /* ------------------------------------------------------------ format */
 var bare = [];
 [ 'htdocs/luci-static/resources/commshub/common.js', 'htdocs/luci-static/resources/commshub/gl.js',

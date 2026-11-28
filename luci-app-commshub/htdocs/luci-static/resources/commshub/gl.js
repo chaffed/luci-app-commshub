@@ -138,7 +138,7 @@
 
 	/* The views call the rpcd object luci.commshub; the panel module has the
 	 * same methods, status under a name the panel does not write to its log. */
-	var METHODS = { status: 'get_status' };
+	var METHODS = { status: 'get_status', devices: 'get_devices' };
 	var SECONDS = { 'switch': 25 };
 	var rpc = {
 		declare: function(o) {
@@ -314,7 +314,7 @@
 		document.head.appendChild(E('style', {}, CSS));
 		syncTheme();
 		watchTheme();
-		var tabs = E('div', { 'class': 'app-tabs', role: 'tablist' }, [ [ 'overview', _('Overview') ], [ 'settings', _('Settings') ] ].map(function(t) {
+		var tabs = E('div', { 'class': 'app-tabs', role: 'tablist' }, [ [ 'overview', _('Overview') ], [ 'devices', _('Devices') ], [ 'settings', _('Settings') ] ].map(function(t) {
 			return E('button', { role: 'tab', 'data-page': t[0], 'click': function() { show(t[0]); } }, [ t[1] ]);
 		}));
 		document.body.appendChild(E('div', {}, [ tabs, E('div', { id: 'app-notes' }), E('div', { id: 'app-page' }), E('div', { id: 'app-modal', hidden: '' }) ]));

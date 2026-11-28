@@ -53,6 +53,14 @@ M.get_status = function()
 end
 
 --[[
+    @method-name: get_devices
+    @method-desc: The devices on the open network now and those that used data today: name, address, band, signal, time connected, data today and the raw counters (no MAC addresses).
+--]]
+M.get_devices = function()
+    return run_json({ "devices" })
+end
+
+--[[
     @method-name: switch
     @method-desc: Switch the hub on or off. Returns at once; the change takes a few seconds (get_status says when it is done).
     @in bool on

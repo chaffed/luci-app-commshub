@@ -19,6 +19,7 @@
  */
 
 var callStatus = rpc.declare({ object: 'luci.commshub', method: 'status', expect: { '': {} } });
+var callDevices = rpc.declare({ object: 'luci.commshub', method: 'devices', expect: { '': {} } });
 var callSwitch = rpc.declare({ object: 'luci.commshub', method: 'switch', params: [ 'on' ], expect: { '': {} } });
 var callEmergency = rpc.declare({ object: 'luci.commshub', method: 'emergency', params: [ 'on' ], expect: { '': {} } });
 var callAllowName = rpc.declare({ object: 'luci.commshub', method: 'allow_name', params: [ 'name' ], expect: { '': {} } });
@@ -47,6 +48,7 @@ function libraryReason(r) { return LIBRARY_REASONS[r] || _('Something went wrong
 
 function size(bytes) {
 	var b = +bytes || 0;
+	if (b <= 0) return _('0 KB');
 	if (b >= 1e9) return _('%.1f GB').format(b / 1e9);
 	if (b >= 1e6) return _('%d MB').format(Math.round(b / 1e6));
 	return _('%d KB').format(Math.max(1, Math.round(b / 1e3)));
@@ -177,6 +179,7 @@ function when(ts) {
 
 return baseclass.extend({
 	callStatus: callStatus,
+	callDevices: callDevices,
 	callSwitch: callSwitch,
 	callEmergency: callEmergency,
 	callAllowName: callAllowName,

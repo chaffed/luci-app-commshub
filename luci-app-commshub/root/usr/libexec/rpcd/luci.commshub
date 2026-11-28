@@ -8,12 +8,15 @@
 
 case "$1" in
 	list)
-		echo '{"status":{},"switch":{"on":false},"install_reader":{},"fetch_archive":{"name":"str"},"remove_archive":{"name":"str"},"emergency":{"on":false},"allow_name":{"name":"str"},"refresh_info":{},"lift_strict":{},"social":{"open":false,"minutes":0},"post_bulletin":{"source":"str","text":"str"},"remove_bulletin":{"id":"str"}}'
+		echo '{"status":{},"devices":{},"switch":{"on":false},"install_reader":{},"fetch_archive":{"name":"str"},"remove_archive":{"name":"str"},"emergency":{"on":false},"allow_name":{"name":"str"},"refresh_info":{},"lift_strict":{},"social":{"open":false,"minutes":0},"post_bulletin":{"source":"str","text":"str"},"remove_bulletin":{"id":"str"}}'
 		;;
 	call)
 		case "$2" in
 			status)
 				/usr/bin/commshub status
+				;;
+			devices)
+				/usr/bin/commshub devices
 				;;
 			emergency)
 				read -r input

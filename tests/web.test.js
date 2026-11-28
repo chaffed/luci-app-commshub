@@ -231,6 +231,27 @@ async function waitFor(fn, ms) {
 		ok(!(await page.evaluate(function() { return window.__x; })), 'LuCI: the bulletin\'s markup does not run');
 		await page.screenshot({ path: path.join(SHOTS, 'luci-on.png') });
 
+		/* Devices: a stand-in Wi-Fi driver (one phone on 2.4 GHz), its lease
+		 * with markup for a name, and today's use (no firewall sets here:
+		 * the counting itself is covered by tests/caps.test.sh). */
+		var NAMEMARK = '<img/src=x/onerror=window.__x=1>';
+		router('printf \'#!/bin/sh\\necho "ADDR AID CHAN TXRATE RXRATE RSSI"\\n[ "$1" = "$(uci -q get wireless.commshub2g.ifname)" ] && echo "AA:BB:CC:00:00:50    2   40 263M    234M  -64     -67     -56    0      0   65535  EPsR   EQO NULL    0          b         433300            AWPS             gGR 01:02:03     RSN"\\nexit 0\\n\' > /usr/sbin/wlanconfig && chmod 755 /usr/sbin/wlanconfig');
+		router('echo "1700000000 aa:bb:cc:00:00:50 192.168.20.50 ' + NAMEMARK + ' 01:aa" >> /tmp/dhcp.leases');
+		router('printf "day $(date +%Y-%m-%d)\\n192.168.20.50 3000000 400000 0 0\\n192.168.20.60 1200000 0 0 0\\n" > /var/run/commshub/devuse');
+		router('echo "192.168.20.50 $(( $(date +%s) + 3600 ))" >> /var/run/commshub/authorized');
+		await page.goto(WEB + '/cgi-bin/luci/admin/services/commshub/devices');
+		await page.waitForSelector('#commshub-devices-table', { timeout: 15000 });
+		var devText = await page.textContent('#commshub-devices-section');
+		ok(/1 device on the open network now/.test(devText) && devText.indexOf(NAMEMARK) >= 0 && /192\.168\.20\.50/.test(devText),
+			'LuCI Devices: the phone on the open network, its name shown as text');
+		ok(/2\.4 GHz/.test(devText) && /fair \(-64 dBm\)/.test(devText) && /1 h 02 min/.test(devText), 'LuCI Devices: band, signal and time connected');
+		ok(/↓ 3 MB/.test(devText) && /↑ 400 KB/.test(devText) && /until \d\d:\d\d/.test(devText), 'LuCI Devices: data today, and until when its Connect lasts (Emergency mode)');
+		ok(/Left/.test(devText) && /↓ 1 MB/.test(devText) && /↑ 0 KB/.test(devText), 'LuCI Devices: a device that left is listed with today\'s use (nothing sent: 0 KB)');
+		ok(!(await page.evaluate(function() { return window.__x; })), 'LuCI Devices: the name\'s markup does not run');
+		await page.screenshot({ path: path.join(SHOTS, 'luci-devices.png'), fullPage: true });
+		await page.goto(WEB + '/cgi-bin/luci/admin/services/commshub/overview');
+		await page.waitForSelector('text="The hub is on."', { timeout: 15000 });
+
 		router('uci set commshub.main.ssid=\'' + MARKUP + '\' && uci commit commshub && COMMSHUB_NO_RELOAD=1 commshub apply');
 		await page.reload();
 		await page.waitForSelector('text="The hub is on."', { timeout: 15000 });
@@ -276,6 +297,13 @@ async function waitFor(fn, ms) {
 		await frame.waitForSelector('#commshub-bulletins >> text=Water at the fairgrounds', { timeout: 15000 });
 		await frame.click('button[data-bulletin]');
 		ok(await waitFor(function() { return router('cat /etc/commshub/bulletins 2>/dev/null || true').indexOf('fairgrounds') < 0; }, 10000), 'GL panel: a bulletin can be removed');
+		await frame.click('button[data-page=devices]');
+		await frame.waitForSelector('#commshub-devices-table', { timeout: 15000 });
+		var glDev = await frame.textContent('#commshub-devices-section');
+		ok(/1 device on the open network now/.test(glDev) && /2\.4 GHz/.test(glDev) && /↓ 3 MB/.test(glDev), 'GL panel: the Devices tab lists the phone with its data today');
+		await page.screenshot({ path: path.join(SHOTS, 'gl-devices.png'), fullPage: true });
+		await frame.click('button[data-page=overview]');
+		await frame.waitForSelector('text="Emergency mode is on."', { timeout: 15000 });
 		await frame.waitForSelector('text="Emergency mode is on."', { timeout: 15000 });
 		await frame.click('#commshub-emergency');
 		await frame.waitForSelector('text=Switch Emergency mode off?', { timeout: 5000 });

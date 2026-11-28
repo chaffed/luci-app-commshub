@@ -66,6 +66,7 @@ firewall
 # what the firewall'"'"'s counters would read; /tmp/day the date.
 tick() { ( set +u; COMMSHUB_LIB=1 . /usr/bin/commshub
 	counter_bytes() { case $1 in commshub_down) cat /tmp/down ;; *) cat /tmp/up ;; esac; }
+	dev_counters() { cat /tmp/devcnt 2>/dev/null; }
 	date() { if [ "$1" = +%Y-%m-%d ]; then cat /tmp/day; else command date "$@"; fi; }
 	load_config; usage_tick ); }
 echo 2026-11-28 > /tmp/day; echo 0 > /tmp/down; echo 0 > /tmp/up; tick
@@ -96,7 +97,43 @@ uci set commshub.main.budget_mb=0; uci commit commshub
 echo 999999999999 > /tmp/down; tick
 check "[ \"\$(st @.usage.strict)\" = false ] && [ \"\$(st @.usage.percent)\" = 0 ]" "budget 0: no strict caps, ever"
 
+# The Devices tab: each device'"'"'s use today, with the per-address
+# counters stood in for (/tmp/devcnt: "ip down up"), and the Wi-Fi
+# driver'"'"'s station list (a stand-in wlanconfig, as on the GL-BE9300).
+dev() { ( set +u; COMMSHUB_LIB=1 . /usr/bin/commshub
+	dev_counters() { cat /tmp/devcnt 2>/dev/null; }
+	date() { if [ "$1" = +%Y-%m-%d ]; then cat /tmp/day; else command date "$@"; fi; }
+	do_devices ) > /tmp/devices.json; jsonfilter -i /tmp/devices.json -e "$1"; }
+mkdir -p /tmp/fakebin
+I2=$(uci -q get wireless.commshub2g.ifname); I5=$(uci -q get wireless.commshub5g.ifname)
+{
+	echo "#!/bin/sh"
+	echo "echo \"ADDR               AID CHAN TXRATE RXRATE RSSI MINRSSI MAXRSSI IDLE  TXSEQ  RXSEQ  CAPS XCAPS ACAPS     ERP    STATE MAXRATE(DOT11) HTCAPS   VHTCAPS ASSOCTIME    IEs   MODE\""
+	echo "case \"\$1\" in"
+	echo "$I2) echo \"AA:BB:CC:00:00:50    2   40 263M    234M  -64     -67     -56    0      0   65535  EPsR   EQO NULL    0          b         433300            AWPS             gGR 00:03:06     RSN WME IEEE80211_MODE_11AXA\"; echo \" RSSI is combined over chains in dBm\" ;;"
+	echo "$I5) echo \"aa:bb:cc:00:00:77    1   36 72M    6M  -77     -80     -70    0      0   65535  EPsR   EQO NULL    0          b         433300            AWPS  00:00:45     RSN\" ;;"
+	echo "esac"
+} > /tmp/fakebin/wlanconfig
+chmod 755 /tmp/fakebin/wlanconfig
+export PATH=/tmp/fakebin:$PATH COMMSHUB_LEASES=/tmp/leases
+printf "1700000000 aa:bb:cc:00:00:50 192.168.20.50 pixel-7 01:aa\n1700000000 aa:bb:cc:00:00:60 192.168.20.60 laptop 01:bb\n" > /tmp/leases
+echo "192.168.20.50 9999999999" > /var/run/commshub/authorized
+printf "192.168.20.50 1000 200\n192.168.20.60 500 50\n" > /tmp/devcnt; tick
+printf "192.168.20.50 3000 400\n192.168.20.60 500 50\n" > /tmp/devcnt; tick
+printf "192.168.20.50 100 10\n" > /tmp/devcnt; tick
+check "[ \"\$(dev @.devices[0].name)\" = pixel-7 ] && [ \"\$(dev @.devices[0].ip)\" = 192.168.20.50 ] && [ \"\$(dev @.devices[0].band)\" = 2g ] && [ \"\$(dev @.devices[0].signal)\" = -64 ] && [ \"\$(dev @.devices[0].rate)\" = 263 ] && [ \"\$(dev @.devices[0].seconds)\" = 186 ]" "devices: a station with its lease name, band, signal, link rate and time connected"
+check "[ \"\$(dev @.devices[0].down)\" = 3100 ] && [ \"\$(dev @.devices[0].up)\" = 410 ] && [ \"\$(dev @.devices[0].down_total)\" = 100 ]" "devices: today'"'"'s use adds up across a firewall restart; the raw counter is sent for the speed now"
+check "[ \"\$(dev @.devices[0].until)\" = 9999999999 ] && [ \"\$(dev @.devices[0].online)\" = true ]" "devices: until when its Connect lasts"
+check "[ \"\$(dev @.devices[1].online)\" = true ] && [ -z \"\$(dev @.devices[1].ip)\" ] && [ \"\$(dev @.devices[1].band)\" = 5g ] && [ \"\$(dev @.devices[1].seconds)\" = 45 ] && [ \"\$(dev @.devices[1].signal)\" = -77 ]" "devices: a station without an address yet is listed (columns shifted by an empty one)"
+check "[ \"\$(dev @.devices[2].online)\" = false ] && [ \"\$(dev @.devices[2].name)\" = laptop ] && [ \"\$(dev @.devices[2].down)\" = 500 ] && [ -z \"\$(dev @.devices[3])\" ]" "devices: one that left is still listed with today'"'"'s use, after those online"
+check "dev @.on >/dev/null; ! grep -qi \"aa:bb\|mac\" /tmp/devices.json" "devices: no MAC addresses in the answer"
+echo 2026-11-30 > /tmp/day
+printf "192.168.20.50 3200 10\n" > /tmp/devcnt; tick
+check "[ \"\$(dev @.devices[0].down)\" = 3100 ] && [ -z \"\$(dev @.devices[2])\" ]" "devices: at midnight each device starts again (only what is new counts), and those that left are dropped"
+uci set commshub.main.budget_mb=0; uci commit commshub
+
 commshub off >/dev/null
+check "[ \"\$(commshub devices | jsonfilter -e @.on)\" = false ] && [ -z \"\$(commshub devices | jsonfilter -e @.devices[0])\" ]" "devices: the hub off, an empty list"
 [ "$fail" = 0 ] && echo && echo "all checks passed"
 [ "$fail" = 0 ] || { echo; echo "$fail check(s) failed"; exit 1; }
 '

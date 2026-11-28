@@ -97,6 +97,47 @@ return view.extend({
 		return E('div', { 'class': 'cbi-section', 'id': 'commshub-emergency-section' }, rows);
 	},
 
+	/* Data: today's use against the budget, the caps, the busiest devices. */
+	renderData: function(st, refresh) {
+		var self = this, u = st.usage || {}, rows = [];
+		if (!st.on) return E('div', {});
+		var used = (+u.down || 0) + (+u.up || 0), caps = u.caps || {};
+		rows.push(E('h3', {}, [ _('Data') ]));
+		rows.push(E('p', { 'id': 'commshub-used' }, [ u.budget_mb > 0
+			? _('Today: %s of %s (%d%%).').format(app.size(used), app.size(u.budget_mb * 1e6), u.percent || 0)
+			: _('Today: %s (no daily budget).').format(app.size(used)) ]));
+		if (u.budget_mb > 0) {
+			var pct = Math.min(100, u.percent || 0);
+			rows.push(E('div', { 'class': 'commshub-bar', 'style': 'height:8px;background:rgba(127,127,127,.25);border-radius:4px;overflow:hidden;margin:4px 0 8px;max-width:420px' },
+				[ E('div', { 'style': 'height:100%;width:' + pct + '%;background:' + (pct >= 100 ? 'var(--error,#c33)' : pct >= 50 ? 'var(--warning,#e90)' : 'var(--success,#2a7)') }) ]));
+		}
+		rows.push(E('p', {}, [ u.strict
+			? E('strong', { 'class': 'commshub-problem' }, [ _('The budget is used up: strict caps (%d/%d kbit/s per device) until midnight.').format(caps.strict_down, caps.strict_up) ])
+			: _('Each device: up to %d kbit/s down and %d kbit/s up.').format(caps.down, caps.up) ]));
+		if (u.offload)
+			rows.push(E('p', { 'class': 'commshub-problem' }, [ _('Flow offloading is on in the router\'s firewall settings: offloaded connections skip the caps and are not counted. Turn it off while the hub is in use.') ]));
+		if (u.strict)
+			rows.push(E('p', {}, [ E('button', { 'class': 'cbi-button', 'id': 'commshub-lift', 'click': ui.createHandlerFn(self, function() {
+				return app.callLiftStrict().then(refresh);
+			}) }, [ _('Lift the strict caps for today') ]) ]));
+		else if (u.lifted)
+			rows.push(E('p', { 'class': 'commshub-hint' }, [ _('Strict caps lifted for today; they apply again from midnight.') ]));
+		if ((u.devices || []).length)
+			rows.push(E('table', { 'class': 'table', 'id': 'commshub-devices' }, [
+				E('tr', { 'class': 'tr table-titles' }, [ E('th', { 'class': 'th' }, [ _('Device') ]), E('th', { 'class': 'th' }, [ _('Down') ]), E('th', { 'class': 'th' }, [ _('Up') ]) ])
+			].concat(u.devices.map(function(d) {
+				return E('tr', { 'class': 'tr' }, [
+					E('td', { 'class': 'td' }, [ d.name ? d.name + ' (' + d.ip + ')' : d.ip ]),
+					E('td', { 'class': 'td' }, [ app.size(d.down) ]), E('td', { 'class': 'td' }, [ app.size(d.up) ])
+				]);
+			}))));
+		if ((u.history || []).length)
+			rows.push(E('p', { 'class': 'commshub-hint' }, [ _('Past days: ') + u.history.slice().reverse().map(function(h) {
+				return '%s %s'.format(h.day, app.size((+h.down || 0) + (+h.up || 0)));
+			}).join(', ') ]));
+		return E('div', { 'class': 'cbi-section', 'id': 'commshub-data' }, rows);
+	},
+
 	/* The news page: bulletins, weather, incidents. */
 	renderInfo: function(st, refresh) {
 		var self = this, info = st.info || {}, rows = [];
@@ -229,7 +270,7 @@ return view.extend({
 	},
 
 	render: function(st) {
-		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {}), libBox = E('div', {}), emBox = E('div', {}), infoBox = E('div', {});
+		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {}), libBox = E('div', {}), emBox = E('div', {}), infoBox = E('div', {}), dataBox = E('div', {});
 		var current = st || {};
 
 		var draw = function(s) {
@@ -238,6 +279,7 @@ return view.extend({
 			btnBox.replaceChildren(self.renderButton(current, flip));
 			libBox.replaceChildren(self.renderLibrary(current, refresh));
 			emBox.replaceChildren(self.renderEmergency(current, refresh));
+			dataBox.replaceChildren(self.renderData(current, refresh));
 			/* Don't redraw under the operator's typing. */
 			var typing = document.activeElement && /^commshub-bulletin-/.test(document.activeElement.id || '');
 			if (!typing) infoBox.replaceChildren(self.renderInfo(current, refresh));
@@ -272,12 +314,14 @@ return view.extend({
 		libBox.replaceChildren(this.renderLibrary(current, refresh));
 		emBox.replaceChildren(this.renderEmergency(current, refresh));
 		infoBox.replaceChildren(this.renderInfo(current, refresh));
+		dataBox.replaceChildren(this.renderData(current, refresh));
 		poll.add(function() { return refresh().catch(function() {}); }, 5);
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, [ _('Comms Hub') ]),
 			E('div', { 'class': 'cbi-section' }, [ box, btnBox ]),
 			emBox,
+			dataBox,
 			infoBox,
 			libBox
 		]);

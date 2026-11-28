@@ -97,6 +97,35 @@ return view.extend({
 		return E('div', { 'class': 'cbi-section', 'id': 'commshub-emergency-section' }, rows);
 	},
 
+	/* Social-media windows (Emergency mode). */
+	renderSocial: function(st, refresh) {
+		var self = this, so = st.social || {}, rows = [];
+		if (!st.on || st.mode !== 'emergency') return E('div', {});
+		var why = { budget: _('Half of today\'s data budget is used: social media stays closed until midnight (relay posts as bulletins instead).') };
+		rows.push(E('h3', {}, [ _('Social media') ]));
+		if (so.open) {
+			rows.push(E('p', {}, [ E('strong', {}, [ _('Facebook, Messenger and X are open until %s.').format(new Date(so.until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) ]), ' ',
+				_('Each device is capped at %d kbit/s for them.').format(so.kbps) ]),
+				E('p', {}, [ E('button', { 'class': 'cbi-button cbi-button-negative', 'id': 'commshub-social', 'click': ui.createHandlerFn(self, function() {
+					return app.callSocial(false).then(refresh);
+				}) }, [ _('Close now') ]) ]));
+		} else {
+			rows.push(E('p', {}, [ _('Closed. Relay official posts as bulletins first; open a short window when neighbors need to check on family or use Messenger. It closes by itself.') ]));
+			if (so.why_not)
+				rows.push(E('p', { 'class': 'commshub-problem' }, [ why[so.why_not] || so.why_not ]));
+			else
+				rows.push(E('p', {}, [ E('button', { 'class': 'cbi-button cbi-button-action', 'id': 'commshub-social', 'click': ui.createHandlerFn(self, function() {
+					return app.callSocial(true, +so.minutes).then(function(r) {
+						if (r && r.ok === false) throw new Error(why[r.reason] || r.reason || _('refused'));
+						return refresh();
+					}).catch(function(e) {
+						ui.addNotification(null, E('p', {}, [ _('Not opened: %s').format(String(e.message || e)) ]), 'warning');
+					});
+				}) }, [ _('Open for %d minutes').format(so.minutes) ]) ]));
+		}
+		return E('div', { 'class': 'cbi-section', 'id': 'commshub-social-section' }, rows);
+	},
+
 	/* Data: today's use against the budget, the caps, the busiest devices. */
 	renderData: function(st, refresh) {
 		var self = this, u = st.usage || {}, rows = [];
@@ -270,7 +299,7 @@ return view.extend({
 	},
 
 	render: function(st) {
-		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {}), libBox = E('div', {}), emBox = E('div', {}), infoBox = E('div', {}), dataBox = E('div', {});
+		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {}), libBox = E('div', {}), emBox = E('div', {}), infoBox = E('div', {}), dataBox = E('div', {}), socialBox = E('div', {});
 		var current = st || {};
 
 		var draw = function(s) {
@@ -280,6 +309,7 @@ return view.extend({
 			libBox.replaceChildren(self.renderLibrary(current, refresh));
 			emBox.replaceChildren(self.renderEmergency(current, refresh));
 			dataBox.replaceChildren(self.renderData(current, refresh));
+			socialBox.replaceChildren(self.renderSocial(current, refresh));
 			/* Don't redraw under the operator's typing. */
 			var typing = document.activeElement && /^commshub-bulletin-/.test(document.activeElement.id || '');
 			if (!typing) infoBox.replaceChildren(self.renderInfo(current, refresh));
@@ -315,12 +345,14 @@ return view.extend({
 		emBox.replaceChildren(this.renderEmergency(current, refresh));
 		infoBox.replaceChildren(this.renderInfo(current, refresh));
 		dataBox.replaceChildren(this.renderData(current, refresh));
+		socialBox.replaceChildren(this.renderSocial(current, refresh));
 		poll.add(function() { return refresh().catch(function() {}); }, 5);
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, [ _('Comms Hub') ]),
 			E('div', { 'class': 'cbi-section' }, [ box, btnBox ]),
 			emBox,
+			socialBox,
 			dataBox,
 			infoBox,
 			libBox

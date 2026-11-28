@@ -52,12 +52,12 @@ commshub apply >/dev/null 2>&1
 check "grep -qx firewall /var/run/commshub/reloads && grep -qx dnsmasq /var/run/commshub/reloads && ! grep -qx wifi /var/run/commshub/reloads" "a rebuild that changes the hub'"'"'s firewall file reloads the firewall (and DHCP), not Wi-Fi"
 RADIO=$(for c in network wireless; do uci export $c; done | md5sum)
 uci set commshub.main.cap_down_kbps=4096; uci set commshub.main.cap_up_kbps=4096
-uci set commshub.main.strict_down_kbps=1024; uci set commshub.main.strict_up_kbps=1024; uci commit commshub
+uci set commshub.main.strict_down_kbps=1024; uci set commshub.main.strict_up_kbps=1024; uci set commshub.main.social_kbps=2048; uci commit commshub
 commshub apply >/dev/null 2>&1
-check "grep -q \"limit rate over 512 kbytes/second burst 1024 kbytes\" \$N && grep -q \"limit rate over 128 kbytes/second\" \$N" "changed caps are written"
+check "grep -q \"limit rate over 512 kbytes/second burst 1024 kbytes\" \$N && grep -q \"limit rate over 128 kbytes/second\" \$N && grep -q \"limit rate over 256 kbytes/second\" \$N" "changed caps are written (social 2048 kbit/s for part B)"
 check "[ \"\$(for c in network wireless; do uci export \$c; done | md5sum)\" = \"\$RADIO\" ]" "changing the caps does not touch Wi-Fi"
 cat $N > /out/caps-4096.nft
-uci set commshub.main.cap_down_kbps="1;reboot"; uci set commshub.main.budget_mb=-5; uci commit commshub; commshub apply >/dev/null 2>&1
+uci set commshub.main.social_kbps=96; uci set commshub.main.cap_down_kbps="1;reboot"; uci set commshub.main.budget_mb=-5; uci commit commshub; commshub apply >/dev/null 2>&1
 check "grep -q \"limit rate over 32 kbytes/second burst 64\" \$N && [ \"\$(st @.usage.budget_mb)\" = 3000 ]" "settings that are not whole numbers in range fall back to the defaults"
 uci set commshub.main.cap_down_kbps=256; uci set commshub.main.budget_mb=1000; uci commit commshub; commshub apply >/dev/null 2>&1
 firewall
@@ -142,6 +142,18 @@ if [ "$strict" -le 190000 ] && [ "$strict" -ge 60000 ]; then ok "strict caps hol
 nft flush set inet fw4 commshub_strict
 again=$(speed 8mb)
 if [ "$again" -gt $((strict * 2)) ]; then ok "lifting strict caps restores the normal cap at once"; else bad "lifting strict caps restores the normal cap ($again B/s)"; fi
+# Social media: the server stands for a social site (its address in
+# commshub_social, as the hub'"'"'s DNS would put it).
+nft add element inet fw4 commshub_social "{ 10.9.0.2 }"
+t0=$(date +%s); code=$(ip netns exec phone curl -s -o /dev/null -m 10 -w "%{http_code}" http://10.9.0.2/1500k); t1=$(date +%s)
+if [ "$code" = 000 ] && [ $((t1 - t0)) -le 3 ]; then ok "social media is refused at once while no window is open"; else bad "social media is refused at once while no window is open (code $code, $((t1 - t0)) s)"; fi
+nft add element inet fw4 commshub_social_open "{ 192.168.20.0/24 }"
+social=$(speed 8mb)
+echo "     (social 256 KB/s: $((social / 1000)) KB/s)"
+if [ "$social" -le 360000 ] && [ "$social" -ge 120000 ]; then ok "with a window open, social media is held to its tighter cap"; else bad "with a window open, social media is held to its tighter cap ($social B/s)"; fi
+nft flush set inet fw4 commshub_social_open
+code=$(ip netns exec phone curl -s -o /dev/null -m 10 -w "%{http_code}" http://10.9.0.2/1500k)
+if [ "$code" = 000 ]; then ok "closing the window refuses social media again"; else bad "closing the window refuses social media again ($code)"; fi
 [ "$fail" = 0 ] && echo && echo "all checks passed"
 [ "$fail" = 0 ] || { echo; echo "$fail check(s) failed"; exit 1; }
 '

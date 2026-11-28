@@ -93,6 +93,7 @@ eq(domainCases.map(function(c) { return app.checkValue(byKey.allow_extra, c[0]) 
 
 var numCases = {
 	cap_down_kbps: [ [ '256', true ], [ '16', true ], [ '15', false ], [ '100001', false ], [ '0256', false ], [ '1;reboot', false ], [ '', false ] ],
+	social_minutes: [ [ '30', true ], [ '5', true ], [ '180', true ], [ '4', false ], [ '181', false ], [ '030', false ], [ '', false ] ],
 	budget_mb: [ [ '3000', true ], [ '0', true ], [ '1000000', true ], [ '1000001', false ], [ '-5', false ], [ '00', false ], [ '', false ] ]
 };
 Object.keys(numCases).forEach(function(k) {

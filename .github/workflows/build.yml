@@ -52,6 +52,9 @@ jobs:
       - name: Prepared and Emergency modes (real dnsmasq-full and nftables)
         run: sh tests/emergency.test.sh
 
+      - name: Social-media windows (real dnsmasq-full and nftables)
+        run: sh tests/social.test.sh
+
       - name: Speed caps and the data budget (backend, then real traffic through the rules)
         run: sh tests/caps.test.sh
 

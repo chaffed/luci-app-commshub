@@ -22,6 +22,7 @@ var callStatus = rpc.declare({ object: 'luci.commshub', method: 'status', expect
 var callSwitch = rpc.declare({ object: 'luci.commshub', method: 'switch', params: [ 'on' ], expect: { '': {} } });
 var callEmergency = rpc.declare({ object: 'luci.commshub', method: 'emergency', params: [ 'on' ], expect: { '': {} } });
 var callAllowName = rpc.declare({ object: 'luci.commshub', method: 'allow_name', params: [ 'name' ], expect: { '': {} } });
+var callSocial = rpc.declare({ object: 'luci.commshub', method: 'social', params: [ 'open', 'minutes' ], expect: { '': {} } });
 var callLiftStrict = rpc.declare({ object: 'luci.commshub', method: 'lift_strict', expect: { '': {} } });
 var callRefreshInfo = rpc.declare({ object: 'luci.commshub', method: 'refresh_info', expect: { '': {} } });
 var callPostBulletin = rpc.declare({ object: 'luci.commshub', method: 'post_bulletin', params: [ 'source', 'text' ], expect: { '': {} } });
@@ -77,6 +78,10 @@ function schema() {
 		{ key: 'strict_down_kbps', type: 'text', kind: 'kbps', def: '64', label: _('Strict cap: download (kbit/s)'),
 		  desc: _('Per device, once the day\'s budget is used up: texts still go through.') },
 		{ key: 'strict_up_kbps', type: 'text', kind: 'kbps', def: '32', label: _('Strict cap: upload (kbit/s)') },
+		{ key: 'social_minutes', type: 'text', kind: 'minutes', def: '30', label: _('Social media window (minutes)'),
+		  desc: _('How long Facebook, Messenger and X stay open when you open a window in Emergency mode (5 to 180).') },
+		{ key: 'social_kbps', type: 'text', kind: 'kbps', def: '96', label: _('Social media cap per device (kbit/s)'),
+		  desc: _('Text loads, pictures load slowly, video stalls.') },
 		{ key: 'nws_zone', type: 'text', kind: 'nwszone', optional: true, def: '', label: _('News page: weather alerts for'),
 		  placeholder: 'ORC039', desc: _('A US National Weather Service county or zone code; ORC039 is Lane County, Oregon (codes are listed at alerts.weather.gov). Leave empty to leave alerts out.') },
 		{ key: 'nws_grid', type: 'text', kind: 'nwsgrid', optional: true, def: '', label: _('News page: forecast for'),
@@ -110,6 +115,7 @@ var KINDS = {
 		var bad = v.trim().split(/\s+/).filter(function(d) { return d && !DOMAIN.test(d.toLowerCase()); });
 		return bad.length ? _('Not a name: %s').format(bad.join(' ')) : true;
 	},
+	minutes: function(v) { return /^[1-9][0-9]{0,2}$/.test(v) && +v >= 5 && +v <= 180 ? true : _('A whole number of minutes from 5 to 180.'); },
 	kbps: function(v) { return /^[1-9][0-9]{0,6}$/.test(v) && +v >= 16 && +v <= 100000 ? true : _('A whole number from 16 to 100000.'); },
 	mb: function(v) { return /^(0|[1-9][0-9]{0,6})$/.test(v) && +v <= 1000000 ? true : _('A whole number of MB (0 for no budget).'); },
 	nwszone: function(v) { return /^[A-Z]{2}[CZ][0-9]{3}$/.test(v) ? true : _('A code like ORC039 (state, C or Z, three digits).'); },
@@ -176,6 +182,7 @@ return baseclass.extend({
 	callAllowName: callAllowName,
 	isDomain: function(d) { return DOMAIN.test(String(d || '')); },
 	callLiftStrict: callLiftStrict,
+	callSocial: callSocial,
 	callRefreshInfo: callRefreshInfo,
 	callPostBulletin: callPostBulletin,
 	callRemoveBulletin: callRemoveBulletin,

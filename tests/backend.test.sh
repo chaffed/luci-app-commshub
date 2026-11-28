@@ -64,7 +64,7 @@ else
 	bad "on: fw4 builds the ruleset ($(head -3 /tmp/fw4.err))"
 fi
 check "[ \"\$(uci -q get firewall.commshub_portal.target)\" = DNAT ] && [ \"\$(uci -q get firewall.commshub_portal.src_dport)\" = 80 ] && [ \"\$(uci -q get firewall.commshub_portal.dest_port)\" = 8480 ] && [ \"\$(uci -q get firewall.commshub_web.dest_port)\" = 8480 ]" "on: plain web requests from the zone go to the welcome page"
-check "grep -q \"Comms-Hub-Welcome-Redirect\" /tmp/fw4.nft && grep -q \"redirect to 8480\" /tmp/fw4.nft" "on: fw4 turns that into a redirect to port 8480"
+check "grep -q \"Comms-Hub-Welcome-Redirect\" /tmp/fw4.nft && grep -qE \"redirect to :?8480\" /tmp/fw4.nft" "on: fw4 turns that into a redirect to port 8480"
 check "! uci show firewall | grep \"^firewall\.commshub\" | grep -q \"dest_port='443'\"" "on: HTTPS is not redirected (refused, so phones keep cellular data)"
 check "[ \"\$(uci -q get dhcp.commshub_name.name)\" = hub.lan ] && [ \"\$(uci -q get dhcp.commshub_name.ip)\" = 192.168.20.1 ]" "on: hub.lan points at the hub"
 check "[ \"\$(cat /tmp/ecm/gl_front_end_ipv4_stop)\" = 1 ] && [ \"\$(cat /tmp/ecm/gl_front_end_ipv6_stop)\" = 1 ] && [ \"\$(cat /tmp/ecm/ecm_db/defunct_all)\" = 1 ]" "on: acceleration paused and its existing flows dropped"

@@ -43,7 +43,7 @@ jobs:
 
       - name: The GL panel module's checks (Lua 5.1, as on the router)
         run: |
-          docker build -q -t commshub-test-web tests/openwrt
+          docker build --progress=plain -t commshub-test-web tests/openwrt
           docker run --rm -v "$PWD:/r:ro" commshub-test-web lua /r/tests/module.test.lua /r/luci-app-commshub/root/usr/lib/oui-httpd/rpc/commshub
 
       - name: Switching on and off on a stand-in GL-BE9300 (OpenWrt 23.05 container)

@@ -7,8 +7,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-commshub
-PKG_VERSION:=0.5.0
-PKG_RELEASE:=3
+PKG_VERSION:=0.6.0
+PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 
 LUCI_TITLE:=Comms Hub - a neighborhood emergency hub: open, filtered Wi-Fi for texting, calling and email

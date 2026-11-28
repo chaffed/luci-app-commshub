@@ -22,6 +22,7 @@ var callStatus = rpc.declare({ object: 'luci.commshub', method: 'status', expect
 var callSwitch = rpc.declare({ object: 'luci.commshub', method: 'switch', params: [ 'on' ], expect: { '': {} } });
 var callEmergency = rpc.declare({ object: 'luci.commshub', method: 'emergency', params: [ 'on' ], expect: { '': {} } });
 var callAllowName = rpc.declare({ object: 'luci.commshub', method: 'allow_name', params: [ 'name' ], expect: { '': {} } });
+var callLiftStrict = rpc.declare({ object: 'luci.commshub', method: 'lift_strict', expect: { '': {} } });
 var callRefreshInfo = rpc.declare({ object: 'luci.commshub', method: 'refresh_info', expect: { '': {} } });
 var callPostBulletin = rpc.declare({ object: 'luci.commshub', method: 'post_bulletin', params: [ 'source', 'text' ], expect: { '': {} } });
 var callRemoveBulletin = rpc.declare({ object: 'luci.commshub', method: 'remove_bulletin', params: [ 'id' ], expect: { '': {} } });
@@ -68,6 +69,14 @@ function schema() {
 		  placeholder: _('Knock at the blue door if you need a hand.'), desc: _('One short line.') },
 		{ key: 'tier_mail', type: 'flag', def: '1', label: _('Emergency mode: allow mail apps'),
 		  desc: _('Gmail, Outlook, Yahoo and iCloud mail in mail apps. Texting, Wi-Fi calling, messaging apps and official sites are always allowed.') },
+		{ key: 'cap_down_kbps', type: 'text', kind: 'kbps', def: '256', label: _('Speed cap per device: download (kbit/s)'),
+		  desc: _('Enough for a Wi-Fi call or email, too slow for video. Applies only to the internet, not to the hub\'s pages or library.') },
+		{ key: 'cap_up_kbps', type: 'text', kind: 'kbps', def: '128', label: _('Speed cap per device: upload (kbit/s)') },
+		{ key: 'budget_mb', type: 'text', kind: 'mb', def: '3000', label: _('Daily data budget (MB)'),
+		  desc: _('What Hey Neighbor\'s devices may use in a day (your own devices are not counted). Social media closes at half of it; when it is used up, the strict caps apply until midnight. 0: no budget. A 100 GB/month plan allows about 3,300 MB a day.') },
+		{ key: 'strict_down_kbps', type: 'text', kind: 'kbps', def: '64', label: _('Strict cap: download (kbit/s)'),
+		  desc: _('Per device, once the day\'s budget is used up: texts still go through.') },
+		{ key: 'strict_up_kbps', type: 'text', kind: 'kbps', def: '32', label: _('Strict cap: upload (kbit/s)') },
 		{ key: 'nws_zone', type: 'text', kind: 'nwszone', optional: true, def: '', label: _('News page: weather alerts for'),
 		  placeholder: 'ORC039', desc: _('A US National Weather Service county or zone code; ORC039 is Lane County, Oregon (codes are listed at alerts.weather.gov). Leave empty to leave alerts out.') },
 		{ key: 'nws_grid', type: 'text', kind: 'nwsgrid', optional: true, def: '', label: _('News page: forecast for'),
@@ -101,6 +110,8 @@ var KINDS = {
 		var bad = v.trim().split(/\s+/).filter(function(d) { return d && !DOMAIN.test(d.toLowerCase()); });
 		return bad.length ? _('Not a name: %s').format(bad.join(' ')) : true;
 	},
+	kbps: function(v) { return /^[1-9][0-9]{0,6}$/.test(v) && +v >= 16 && +v <= 100000 ? true : _('A whole number from 16 to 100000.'); },
+	mb: function(v) { return /^(0|[1-9][0-9]{0,6})$/.test(v) && +v <= 1000000 ? true : _('A whole number of MB (0 for no budget).'); },
 	nwszone: function(v) { return /^[A-Z]{2}[CZ][0-9]{3}$/.test(v) ? true : _('A code like ORC039 (state, C or Z, three digits).'); },
 	nwsgrid: function(v) { return /^[A-Z]{3}\/[0-9]{1,3},[0-9]{1,3}$/.test(v) ? true : _('Like PQR/85,39 (office/x,y).'); },
 	email: function(v) { return /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,24}$/.test(v) ? true : _('An email address.'); },
@@ -164,6 +175,7 @@ return baseclass.extend({
 	callEmergency: callEmergency,
 	callAllowName: callAllowName,
 	isDomain: function(d) { return DOMAIN.test(String(d || '')); },
+	callLiftStrict: callLiftStrict,
 	callRefreshInfo: callRefreshInfo,
 	callPostBulletin: callPostBulletin,
 	callRemoveBulletin: callRemoveBulletin,

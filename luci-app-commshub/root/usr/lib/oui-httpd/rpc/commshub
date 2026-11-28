@@ -100,6 +100,14 @@ M.allow_name = function(params)
 end
 
 --[[
+    @method-name: lift_strict
+    @method-desc: Lift the strict speed caps for the rest of today (they apply when the day's data budget is used up).
+--]]
+M.lift_strict = function()
+    return run_json({ "budget", "lift" }, 20)
+end
+
+--[[
     @method-name: refresh_info
     @method-desc: Fetch the news page's sources now (weather alerts, forecast, incidents). Returns at once.
 --]]
@@ -183,6 +191,15 @@ end
 
 local function flag(v) return v == "0" or v == "1" end
 
+-- A whole number from lo to hi, written without leading zeros.
+local function whole(lo, hi)
+    return function(v)
+        if not v:match("^%d+$") or #v > 7 or (#v > 1 and v:sub(1, 1) == "0") then return false end
+        local n = tonumber(v)
+        return n >= lo and n <= hi
+    end
+end
+
 -- A Wi-Fi network name: 1 to 32 bytes, no control characters.
 local function ssid(v) return #v >= 1 and #v <= 32 and not v:find("[%z\1-\31\127]") end
 
@@ -208,6 +225,11 @@ local FIELDS = {
     welcome_operator = { check = line },
     welcome_note = { check = line },
     tier_mail = { check = flag },
+    cap_down_kbps = { check = whole(16, 100000) },
+    cap_up_kbps = { check = whole(16, 100000) },
+    strict_down_kbps = { check = whole(16, 100000) },
+    strict_up_kbps = { check = whole(16, 100000) },
+    budget_mb = { check = whole(0, 1000000) },
     nws_zone = { check = function(v) return v == "" or v:match("^%u%u[CZ]%d%d%d$") ~= nil end },
     nws_grid = { check = function(v) return v == "" or v:match("^%u%u%u/%d%d?%d?,%d%d?%d?$") ~= nil end },
     info_contact = { check = function(v)

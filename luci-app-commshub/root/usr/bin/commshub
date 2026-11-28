@@ -35,7 +35,7 @@
 # shellcheck shell=dash
 
 CONFIG=commshub
-VERSION=0.5.0   # the package's PKG_VERSION
+VERSION=0.6.0   # the package's PKG_VERSION
 STATE_DIR=${COMMSHUB_STATE_DIR:-/etc/commshub}
 RUN_DIR=${COMMSHUB_RUN_DIR:-/var/run/commshub}
 ECM_DIR=${COMMSHUB_ECM_DIR:-/sys/kernel/debug/ecm}
@@ -86,6 +86,12 @@ unstash_others() {
 
 # ---------------------------------------------------------------- settings
 
+# A whole number between $3 and $4, else the default $2.
+num_in() {
+	case $1 in ''|*[!0-9]*|0?*) echo "$2"; return ;; esac
+	if [ "${#1}" -le 7 ] && [ "$1" -ge "$3" ] && [ "$1" -le "$4" ]; then echo "$1"; else echo "$2"; fi
+}
+
 # A network name: printable, at most 32 bytes (the Wi-Fi limit).
 clean_ssid() { printf '%s' "$1" | tr -d '\000-\037\177' | cut -b1-32; }
 # A line of text for the welcome page: printable, at most 300 bytes.
@@ -115,6 +121,12 @@ load_config() {
 	MODE=$(uci -q get "$CONFIG.main.mode"); [ "$MODE" = emergency ] || MODE=prepared
 	TIER_MAIL=$(uci -q get "$CONFIG.main.tier_mail"); [ "$TIER_MAIL" = 0 ] || TIER_MAIL=1
 	ALLOW_EXTRA=$(uci -q get "$CONFIG.main.allow_extra" | tr -c 'A-Za-z0-9.\n-' ' ' | tr -s ' ')
+	# Speed caps (kbit/s per device) and the daily budget (MB, 0 = none).
+	CAP_DOWN=$(num_in "$(uci -q get "$CONFIG.main.cap_down_kbps")" 256 16 100000)
+	CAP_UP=$(num_in "$(uci -q get "$CONFIG.main.cap_up_kbps")" 128 16 100000)
+	STRICT_DOWN=$(num_in "$(uci -q get "$CONFIG.main.strict_down_kbps")" 64 16 100000)
+	STRICT_UP=$(num_in "$(uci -q get "$CONFIG.main.strict_up_kbps")" 32 16 100000)
+	BUDGET_MB=$(num_in "$(uci -q get "$CONFIG.main.budget_mb")" 3000 0 1000000)
 	# The information page's sources; a value that is not well formed is
 	# treated as not set.
 	NWS_ZONE=$(uci -q get "$CONFIG.main.nws_zone" | grep -E '^[A-Z]{2}[CZ][0-9]{3}$')
@@ -195,7 +207,7 @@ our_sections() { # $1=config: the commshub* sections in it
 
 sections_present() {
 	local b s
-	for s in network.commshub network.commshub_br dhcp.commshub dhcp.commshub_name firewall.commshub \
+	for s in network.commshub network.commshub_br dhcp.commshub dhcp.commshub.dhcp_option dhcp.commshub_name firewall.commshub \
 		firewall.commshub_dhcp firewall.commshub_dns firewall.commshub_web firewall.commshub_portal \
 		firewall.commshub_library firewall.commshub_dnsredir firewall.commshub_nft_sets firewall.commshub_nft_fwd \
 		firewall.commshub_nft_nat; do
@@ -248,6 +260,8 @@ add_sections() {
 	UCI set dhcp.commshub.dhcpv6=disabled
 	UCI set dhcp.commshub.ra=disabled
 	UCI set dhcp.commshub.force=1
+	# Android treats the network as metered (saves data in the background).
+	UCI add_list dhcp.commshub.dhcp_option='43,ANDROID_METERED'
 	# hub.lan opens the welcome page. (The household's dnsmasq answers the
 	# open network for now: on the home network the name leads to the
 	# router's own admin page instead, which is harmless.)
@@ -463,6 +477,7 @@ write_page() {
 		echo '<h1>Hey Neighbor</h1>'
 		if [ "$MODE" = emergency ]; then
 			printf '<p class="lead">This Wi-Fi is a neighborhood hub%s. It is open now for <strong>texting, Wi-Fi calling and email</strong>.</p>\n' "$run_by"
+			strict_on && echo '<div class="box call">Today&#39;s shared data is used up, so connections are slow until midnight. Short texts still get through.</div>'
 			printf '%s\n' '<form method="post" action="/cgi-bin/connect"><button type="submit">Connect</button></form>' \
 				'<p><small>Connect lasts 12 hours. Video, web browsing and app updates are blocked so the shared connection lasts.</small></p>'
 		else
@@ -733,6 +748,7 @@ do_status() {
 		"$(json_str "$( [ "$on" = 1 ] && applied_get mode || echo "$MODE")")" "$(dns_running && echo true || echo false)" \
 		"$(authorized_count)" "$(json_num "$(nft list set inet fw4 commshub_allow 2>/dev/null | grep -o 'expires' | wc -l)")" \
 		"$(refused_json)" "$(has_nftset && echo true || echo false)"
+	printf '"usage":%s,' "$(usage_json)"
 	printf '"info":%s,' "$(info_json)"
 	printf '"library":%s,' "$(library_json)"
 	printf '"stations":%s,"leases":%s,"accel_paused":%s,"since":%s,"result_at":%s,"problem":%s}\n' \
@@ -829,6 +845,7 @@ write_nft() {
 		echo '# Comms Hub: written by /usr/bin/commshub while the hub is on.'
 		echo "set commshub_allow { type ipv4_addr; flags timeout; timeout 6h; }"
 		echo "set commshub_authorized { type ipv4_addr; flags timeout; timeout ${CONNECT_SECONDS}s; }"
+		caps_nft
 	} > "$NFT_DIR/sets.nft.new"
 	{
 		echo '# Comms Hub: the way out from the open network (Emergency mode only).'
@@ -1354,6 +1371,145 @@ info_json() {
 	printf ']}'
 }
 
+# ----------------------------------------------------- speed caps and data
+
+# Every device on the open network gets a fair, small share, and the day's
+# data stays within a budget. A chain of the hub's own (commshub_caps, in
+# the hub's firewall file, run just before fw4's forward chain so it sees
+# both directions) counts the bytes that go between the open network and
+# the internet and caps each device's rate. When the day's budget is used
+# up, the network's range joins the set commshub_strict and the tighter
+# caps apply until local midnight (or the operator lifts them): switching
+# is a set change, not a firewall reload. Traffic to the router itself
+# (the pages, the library, DNS) is neither counted nor capped.
+USAGE_DIR=$STATE_DIR/usage
+
+# kbit/s -> the "N kbytes/second burst M kbytes" nftables wants.
+nft_rate() { local k=$(( $1 / 8 )); [ "$k" -ge 1 ] || k=1; echo "$k kbytes/second burst $(( k * 2 )) kbytes"; }
+
+caps_nft() {
+	local net="$PREFIX.0/24"
+	cat <<NFT
+counter commshub_down { }
+counter commshub_up { }
+set commshub_strict { type ipv4_addr; flags interval; }
+set commshub_cap_dl { type ipv4_addr; flags dynamic,timeout; timeout 10m; }
+set commshub_cap_ul { type ipv4_addr; flags dynamic,timeout; timeout 10m; }
+set commshub_cap_dl_strict { type ipv4_addr; flags dynamic,timeout; timeout 10m; }
+set commshub_cap_ul_strict { type ipv4_addr; flags dynamic,timeout; timeout 10m; }
+set commshub_use_dl { type ipv4_addr; flags dynamic; size 1024; counter; }
+set commshub_use_ul { type ipv4_addr; flags dynamic; size 1024; counter; }
+chain commshub_caps {
+	type filter hook forward priority filter - 1; policy accept;
+	ip daddr $net ip daddr != @commshub_strict update @commshub_cap_dl { ip daddr limit rate over $(nft_rate "$CAP_DOWN") } counter drop comment "Comms Hub: download cap"
+	ip saddr $net ip saddr != @commshub_strict update @commshub_cap_ul { ip saddr limit rate over $(nft_rate "$CAP_UP") } counter drop comment "Comms Hub: upload cap"
+	ip daddr $net ip daddr @commshub_strict update @commshub_cap_dl_strict { ip daddr limit rate over $(nft_rate "$STRICT_DOWN") } counter drop comment "Comms Hub: strict download cap"
+	ip saddr $net ip saddr @commshub_strict update @commshub_cap_ul_strict { ip saddr limit rate over $(nft_rate "$STRICT_UP") } counter drop comment "Comms Hub: strict upload cap"
+	# Counted after the caps: what was dropped (and sent again) is not data used.
+	ip daddr $net counter name commshub_down update @commshub_use_dl { ip daddr }
+	ip saddr $net counter name commshub_up update @commshub_use_ul { ip saddr }
+}
+NFT
+}
+
+counter_bytes() { nft list counter inet fw4 "$1" 2>/dev/null | sed -n 's/.*bytes \([0-9]*\).*/\1/p' | head -n 1; }
+
+# Today's use, in RAM: "day down up last_down last_up" (the last counter
+# readings, to add only what is new; a firewall restart sets the counters
+# back to 0). Saved to flash every 15 minutes and at a new day.
+usage_load() {
+	U_DAY=''; U_DOWN=0; U_UP=0; U_LD=0; U_LU=0
+	read -r U_DAY U_DOWN U_UP U_LD U_LU 2>/dev/null < "$RUN_DIR/usage" ||
+		read -r U_DAY U_DOWN U_UP U_LD U_LU 2>/dev/null < "$USAGE_DIR/today"
+	for v in U_DOWN U_UP U_LD U_LU; do eval "case \$$v in ''|*[!0-9]*) $v=0 ;; esac"; done
+	case $U_DAY in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) U_DAY='' ;; esac
+}
+usage_save() { echo "$U_DAY $U_DOWN $U_UP $U_LD $U_LU" > "$RUN_DIR/usage"; }
+usage_persist() { mkdir -p "$USAGE_DIR"; cp "$RUN_DIR/usage" "$USAGE_DIR/today.new" 2>/dev/null && mv "$USAGE_DIR/today.new" "$USAGE_DIR/today"; }
+
+budget_bytes() { echo $(( BUDGET_MB * 1000 * 1000 )); }
+used_percent() { [ "$BUDGET_MB" -gt 0 ] || { echo 0; return; }; echo $(( (U_DOWN + U_UP) * 100 / $(budget_bytes) )); }
+strict_on() { nft list set inet fw4 commshub_strict 2>/dev/null | grep -q 'elements = '; }
+lifted_today() { [ "$(cat "$RUN_DIR/strict-lifted" 2>/dev/null)" = "$(date +%Y-%m-%d)" ]; }
+
+# Each minute while the hub is on: add the new bytes, roll over at
+# midnight (the day's totals go to the history), and switch strict caps.
+usage_tick() {
+	local today d u now_min
+	today=$(date +%Y-%m-%d)
+	mkdir -p "$RUN_DIR"
+	usage_load
+	d=$(counter_bytes commshub_down); u=$(counter_bytes commshub_up)
+	d=${d:-0}; u=${u:-0}
+	if [ -n "$U_DAY" ] && [ "$U_DAY" != "$today" ]; then
+		mkdir -p "$USAGE_DIR"
+		echo "$U_DAY,$U_DOWN,$U_UP" >> "$USAGE_DIR/history.csv"
+		tail -n 90 "$USAGE_DIR/history.csv" > "$USAGE_DIR/history.new" && mv "$USAGE_DIR/history.new" "$USAGE_DIR/history.csv"
+		log "data used on $U_DAY: $(( (U_DOWN + U_UP) / 1000000 )) MB"
+		U_DOWN=0; U_UP=0
+	fi
+	U_DAY=$today
+	if [ "$d" -ge "$U_LD" ]; then U_DOWN=$(( U_DOWN + d - U_LD )); else U_DOWN=$(( U_DOWN + d )); fi
+	if [ "$u" -ge "$U_LU" ]; then U_UP=$(( U_UP + u - U_LU )); else U_UP=$(( U_UP + u )); fi
+	U_LD=$d; U_LU=$u
+	usage_save
+	now_min=$(date +%M)
+	case $now_min in 00|15|30|45) usage_persist ;; esac
+	[ -s "$USAGE_DIR/today" ] || usage_persist
+	strict_apply
+}
+
+# Strict caps when the budget is used up, unless lifted for today.
+strict_apply() {
+	local want=0
+	[ "$BUDGET_MB" -gt 0 ] && [ "$(used_percent)" -ge 100 ] && ! lifted_today && want=1
+	if [ "$want" = 1 ] && ! strict_on; then
+		nft add element inet fw4 commshub_strict "{ $PREFIX.0/24 }" 2>/dev/null && log "data budget used up: strict caps until midnight"
+		write_page
+	elif [ "$want" = 0 ] && strict_on; then
+		nft flush set inet fw4 commshub_strict 2>/dev/null
+		write_page
+	fi
+	return 0
+}
+
+do_lift() {
+	mkdir -p "$RUN_DIR"
+	date +%Y-%m-%d > "$RUN_DIR/strict-lifted"
+	load_config; usage_load; strict_apply
+	log "strict caps lifted for today by the operator"
+	echo '{"ok":true}'
+}
+
+# The data part of status.
+usage_json() {
+	local sep='' ip b name day dn up
+	usage_load
+	printf '{"day":%s,"down":%s,"up":%s,"budget_mb":%s,"percent":%s,"strict":%s,"lifted":%s,' \
+		"$(json_str "$U_DAY")" "$U_DOWN" "$U_UP" "$BUDGET_MB" "$(used_percent)" \
+		"$(strict_on && echo true || echo false)" "$(lifted_today && echo true || echo false)"
+	# fw4's flow offloading lets established connections skip every
+	# forward chain, the caps and the counters included.
+	printf '"offload":%s,' "$( [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = 1 ] && echo true || echo false)"
+	printf '"caps":{"down":%s,"up":%s,"strict_down":%s,"strict_up":%s},"devices":[' "$CAP_DOWN" "$CAP_UP" "$STRICT_DOWN" "$STRICT_UP"
+	nft list set inet fw4 commshub_use_dl 2>/dev/null | tr ',{}' '\n' |
+		sed -n 's/^[ \t]*\([0-9.]*\) counter packets [0-9]* bytes \([0-9]*\).*/\2 \1/p' |
+		sort -rn | head -n 10 | while read -r b ip; do
+		name=$(awk -v ip="$ip" '$3 == ip { print $4 }' "$LEASES" 2>/dev/null | head -n 1)
+		[ "$name" = '*' ] && name=''
+		up=$(nft list set inet fw4 commshub_use_ul 2>/dev/null | tr ',{}' '\n' | sed -n "s/^[ \t]*$ip counter packets [0-9]* bytes \\([0-9]*\\).*/\\1/p")
+		printf '%s{"ip":%s,"name":%s,"down":%s,"up":%s}' "$sep" "$(json_str "$ip")" "$(json_str "$(field "$name" 40)")" "$(json_num "$b")" "$(json_num "${up:-0}")"
+		sep=,
+	done
+	printf '],"history":['
+	sep=''
+	[ -s "$USAGE_DIR/history.csv" ] && tail -n 7 "$USAGE_DIR/history.csv" | while IFS=, read -r day dn up; do
+		printf '%s{"day":%s,"down":%s,"up":%s}' "$sep" "$(json_str "$day")" "$(json_num "$dn")" "$(json_num "$up")"
+		sep=,
+	done
+	printf ']}'
+}
+
 # ------------------------------------------------------------------ library
 
 # An offline library for the open network: Kiwix's kiwix-serve reading ZIM
@@ -1588,7 +1744,7 @@ do_daemon() {
 	while :; do
 		( do_apply '' try ) >/dev/null 2>&1
 		if grep -q '^hash=' "$STATE_DIR/applied" 2>/dev/null; then
-			( load_config; info_tick ) >/dev/null 2>&1
+			( load_config; usage_tick; info_tick ) >/dev/null 2>&1
 		fi
 		nap 60
 	done
@@ -1611,6 +1767,9 @@ case "$1" in
 		case "$2" in on|off) do_mode "$2" ;; *) echo "usage: commshub emergency on|off" >&2; exit 2 ;; esac
 		;;
 	allow) do_allow "$2" ;;
+	budget)
+		case "$2" in lift) do_lift ;; tick) load_config; usage_tick ;; *) load_config; usage_json; echo ;; esac
+		;;
 	info)
 		load_config
 		case "$2" in

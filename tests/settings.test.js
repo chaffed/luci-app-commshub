@@ -91,6 +91,15 @@ var domainCases = [ [ '', true ], [ 'county.example.gov', true ], [ 'a.example.o
 eq(domainCases.map(function(c) { return app.checkValue(byKey.allow_extra, c[0]) === true; }), domainCases.map(function(c) { return c[1]; }),
 	'the page accepts only DNS names (with a dot) in the extra allowed names');
 
+var numCases = {
+	cap_down_kbps: [ [ '256', true ], [ '16', true ], [ '15', false ], [ '100001', false ], [ '0256', false ], [ '1;reboot', false ], [ '', false ] ],
+	budget_mb: [ [ '3000', true ], [ '0', true ], [ '1000000', true ], [ '1000001', false ], [ '-5', false ], [ '00', false ], [ '', false ] ]
+};
+Object.keys(numCases).forEach(function(k) {
+	eq(numCases[k].map(function(c) { return app.checkValue(byKey[k], c[0]) === true; }), numCases[k].map(function(c) { return c[1]; }),
+		'the page checks ' + k + ' as the module and backend do');
+});
+
 var infoCases = {
 	nws_zone: [ [ '', true ], [ 'ORC039', true ], [ 'ORZ118', true ], [ 'orc039', false ], [ 'ORC039;reboot', false ], [ 'ORX039', false ] ],
 	nws_grid: [ [ '', true ], [ 'PQR/85,39', true ], [ 'PQR/85,39;id', false ], [ 'PQ/85,39', false ], [ 'PQR/85', false ] ],
@@ -108,7 +117,8 @@ var bare = [];
 [ 'htdocs/luci-static/resources/commshub/common.js', 'htdocs/luci-static/resources/commshub/gl.js',
   'htdocs/luci-static/resources/view/commshub/overview.js', 'htdocs/luci-static/resources/view/commshub/settings.js' ].forEach(function(p) {
 	var src = read(p), m, fre = /'((?:[^'\\]|\\.)*)'\)?\s*\.format\(/g;
-	while ((m = fre.exec(src))) if (/%(?![sdfhu%]|\.\d)/.test(m[1])) bare.push(p + ': ' + m[1]);
+	/* "%%" is a literal percent: take the pairs out, then look for a bare one. */
+	while ((m = fre.exec(src))) if (/%(?![sdfhu]|\.\d)/.test(m[1].replace(/%%/g, ''))) bare.push(p + ': ' + m[1]);
 });
 eq(bare, [], 'every .format() string writes a literal percent as %%');
 

@@ -75,6 +75,19 @@ ok(r.err_code == -1 and r2.err_code == -1 and #SPAWNED == 3, "a bad name or a ba
 r = M.set_config({ values = { mode = "emergency" } })
 ok(r.err_code == -1 and r.field == "mode", "the mode can't be changed through set_config")
 
+local numCases = {
+    cap_down_kbps = { { "256", true }, { "16", true }, { "15", false }, { "100001", false }, { "0256", false }, { "1;reboot", false }, { "", false } },
+    budget_mb = { { "3000", true }, { "0", true }, { "1000000", true }, { "1000001", false }, { "-5", false }, { "00", false }, { "", false } },
+}
+for k, cases in pairs(numCases) do
+    good = true
+    for _, c in ipairs(cases) do if M.FIELDS[k].check(c[1]) ~= c[2] then good = false; print("  " .. k .. " " .. c[1]) end end
+    ok(good, "the module checks " .. k .. " as the page and backend do")
+end
+SPAWNED = {}
+M.lift_strict({})
+ok(SPAWNED[1] == "/usr/bin/commshub budget lift", "lifting strict caps runs the backend, with no shell")
+
 local infoCases = {
     nws_zone = { { "", true }, { "ORC039", true }, { "ORZ118", true }, { "orc039", false }, { "ORC039;reboot", false }, { "ORX039", false } },
     nws_grid = { { "", true }, { "PQR/85,39", true }, { "PQR/85,39;id", false }, { "PQ/85,39", false }, { "PQR/85", false } },

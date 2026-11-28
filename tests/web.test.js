@@ -175,6 +175,16 @@ async function waitFor(fn, ms) {
 		ok(await waitFor(function() { return router('uci -q get commshub.main.allow_extra || true').trim() === 'example-county.gov'; }, 15000),
 			'LuCI: Allow adds a refused name to the extra allowed names');
 
+		/* Data: today's use and the caps. */
+		var dataText = await page.textContent('#commshub-data');
+		ok(/Today: .* of 3\.0 GB \(0%\)/.test(dataText) && /up to 256 kbit\/s down and 128 kbit\/s up/.test(dataText), 'LuCI Overview: today\'s data against the budget, and the caps');
+		/* (No NET_ADMIN here, so no firewall sets: the strict switch itself is
+		 * covered by tests/caps.test.sh. Here: the numbers as the page shows them.) */
+		router('printf "$(date +%Y-%m-%d) 1500000000 300000000 0 0\\n" > /var/run/commshub/usage');
+		await page.waitForSelector('#commshub-used >> text=(60%)', { timeout: 15000 });
+		ok(/Today: 1\.8 GB of 3\.0 GB \(60%\)/.test(await page.textContent('#commshub-used')), 'LuCI Overview: today\'s use as a share of the budget');
+		router('rm -f /var/run/commshub/usage');
+
 		/* A bulletin: posted in LuCI, on both pages as text. */
 		router('mkdir -p /var/state && touch /var/state/dnsmasqsec');
 		await page.fill('#commshub-bulletin-source', 'County');

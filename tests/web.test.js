@@ -179,8 +179,9 @@ async function waitFor(fn, ms) {
 		await page.waitForSelector('#commshub-social-section >> text=Open for 30 minutes', { timeout: 15000 });
 		await page.click('#commshub-social');
 		await page.waitForSelector('#commshub-social-section >> text=are open until', { timeout: 15000 });
-		ok(/"open":true/.test(router('commshub status')) && (await fetchRaw(HUB + '/', '192.168.20.1')).body.indexOf('Facebook, Messenger and X are open until') >= 0,
-			'LuCI: a social window opens, and the welcome page says until when');
+		ok(/"social":\{"open":true/.test(router('commshub status')) && await waitFor(async function() {
+			return (await fetchRaw(HUB + '/', '192.168.20.1')).body.indexOf('Facebook, Messenger and X are open until') >= 0;
+		}, 15000), 'LuCI: a social window opens, and the welcome page says until when');
 		await page.click('#commshub-social');
 		await page.waitForSelector('#commshub-social-section >> text=Open for 30 minutes', { timeout: 15000 });
 		ok(/"social":\{"open":false/.test(router('commshub status')), 'LuCI: Close now closes it');

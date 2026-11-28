@@ -1636,8 +1636,10 @@ social_apply() {
 		fi
 	fi
 	social_sync
-	[ -n "$(write_dns)" ] && sync_service
+	# The page first: the DNS server's restart can take a while.
 	write_page
+	[ -n "$(write_dns)" ] && sync_service
+	return 0
 }
 
 # The welcome and news pages' banner while the window is open.

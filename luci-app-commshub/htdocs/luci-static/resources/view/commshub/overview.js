@@ -5,83 +5,97 @@
 'require commshub.common as app';
 
 /*
- * Comms Hub - Overview. Also runs inside the GL.iNet admin panel (gl.js
- * provides stand-ins for view, poll, ui, E, _ and the rpc calls), so use
- * only those LuCI APIs here, or add a stand-in for any new one.
+ * Comms Hub - Overview: on or off, the switch, and what the open network
+ * is doing. Also runs inside the GL.iNet admin panel (gl.js provides
+ * stand-ins for view, poll, ui, E, _ and the rpc calls), so use only those
+ * LuCI APIs here, or add a stand-in for any new one.
  *
  * E(tag, attrs, 'text') assigns a bare string with innerHTML: text that
- * comes from stored readings is always passed as an array child, [ text ].
+ * comes from the router (the network name) is always passed as an array
+ * child, [ text ].
  * SPDX-License-Identifier: MIT
  */
 
-var DAY = 86400;
-
-function reasonText(r) {
-	var known = { no_answer: _('The target did not answer.'), unknown: _('The check failed.') };
-	return known[r] || _('The check failed (%s).').format(r);
-}
-
 return view.extend({
 	load: function() {
-		var now = Math.floor(Date.now() / 1000);
-		return Promise.all([ app.callStatus(), app.callData(now - DAY, now) ]);
-	},
-
-	renderRows: function(data) {
-		var rows = app.parseCSV(data.header, data.csv).slice(-20).reverse();
-		if (!rows.length)
-			return E('p', { 'class': 'app-empty' }, [ _('No readings yet.') ]);
-		return E('table', { 'class': 'table' }, [
-			E('tr', { 'class': 'tr table-titles' }, [
-				E('th', { 'class': 'th' }, [ _('Time') ]),
-				E('th', { 'class': 'th' }, [ _('Result') ]),
-				E('th', { 'class': 'th' }, [ _('Loss') ]),
-				E('th', { 'class': 'th' }, [ _('Average') ])
-			])
-		].concat(rows.map(function(r) {
-			var ok = r.result === 'ok';
-			return E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, [ app.when(r.ts) ]),
-				E('td', { 'class': 'td' }, [ ok ? _('OK') : reasonText(r.reason) ]),
-				E('td', { 'class': 'td' }, [ ok ? '%s%%'.format(r.loss_pct) : '' ]),
-				E('td', { 'class': 'td' }, [ ok ? _('%s ms').format(r.avg_ms) : '' ])
-			]);
-		})));
+		return app.callStatus();
 	},
 
 	renderStatus: function(st) {
-		return E('div', { 'class': 'cbi-section' }, [
-			E('p', {}, [ st.enabled ? _('Checking %s every %d minutes.').format(st.target, st.interval) : _('Scheduled checks are off.') ]),
-			st.next ? E('p', {}, [ _('Next check: %s').format(app.when(st.next)) ]) : ''
-		]);
+		var rows = [], devices;
+		if (st.busy) {
+			rows.push(E('p', { 'class': 'commshub-state' }, [ E('strong', {}, [ st.enabled ? _('Switching on…') : _('Switching off…') ]) ]),
+				E('p', {}, [ _('Wi-Fi on the router restarts while this happens. If this page stops answering, wait a few seconds; it carries on by itself.') ]));
+		} else if (st.on) {
+			devices = st.stations != null ? st.stations : st.leases;
+			rows.push(E('p', { 'class': 'commshub-state' }, [ E('strong', {}, [ _('The hub is on.') ]) ]),
+				E('p', {}, [ _('Open network: '), E('strong', {}, [ st.ssid ]), ' ', _('on %s, addresses %s.').format(app.bands(st.radios), st.network) ]),
+				E('p', {}, [ devices === 1 ? _('1 device connected.') : _('%d devices connected.').format(devices || 0) ]),
+				E('p', {}, [ _('Devices on the open network can reach only this router (no internet yet).') ]));
+			if (st.since) rows.push(E('p', { 'class': 'commshub-hint' }, [ _('On since %s.').format(app.when(st.since)) ]));
+			if (st.accel_paused)
+				rows.push(E('p', { 'class': 'commshub-hint' }, [ _('Hardware acceleration is paused while the hub is on, so the router counts and limits every connection. Your home network\'s top speed is lower until the hub is off (speed tests show it).') ]));
+		} else {
+			rows.push(E('p', { 'class': 'commshub-state' }, [ E('strong', {}, [ _('The hub is off.') ]) ]),
+				E('p', {}, [ _('Switching on adds an open Wi-Fi network, %s, for neighbors. Your home network and its settings stay as they are, and switching off removes everything the hub added.').format('"' + st.ssid + '"') ]));
+		}
+		if (st.problem && !st.busy && st.enabled)
+			rows.push(E('p', { 'class': 'commshub-problem' }, [ (st.on ? _('The new settings could not be applied; the hub keeps the ones before: %s')
+				: _('The hub could not be switched on: %s')).format(app.reasonText(st.problem)) ]));
+		return E('div', {}, rows);
 	},
 
-	render: function(got) {
-		var self = this, st = got[0] || {}, data = got[1] || {};
-		var statusBox = E('div', {}, [ this.renderStatus(st) ]);
-		var rowsBox = E('div', {}, [ this.renderRows(data) ]);
+	render: function(st) {
+		var self = this, box = E('div', {}, [ this.renderStatus(st || {}) ]), btnBox = E('div', {});
+		var current = st || {};
 
-		var refresh = function() {
-			var now = Math.floor(Date.now() / 1000);
-			return Promise.all([ app.callStatus(), app.callData(now - DAY, now) ]).then(function(r) {
-				statusBox.replaceChildren(self.renderStatus(r[0] || {}));
-				rowsBox.replaceChildren(self.renderRows(r[1] || {}));
-			});
+		var draw = function(s) {
+			current = s || {};
+			box.replaceChildren(self.renderStatus(current));
+			btnBox.replaceChildren(self.renderButton(current, flip));
 		};
-		poll.add(refresh, 30);
+		var refresh = function() { return app.callStatus().then(draw); };
 
-		var checkBtn = E('button', { 'class': 'cbi-button cbi-button-action', 'click': ui.createHandlerFn(this, function() {
-			return app.callCheck().then(refresh).catch(function(e) {
-				ui.addNotification(null, E('p', {}, [ _('The check could not run: %s').format(String(e.message || e)) ]), 'warning');
-			});
-		}) }, [ _('Check now') ]);
+		var flip = function() {
+			var turnOn = !current.enabled;
+			ui.showModal(turnOn ? _('Switch the hub on?') : _('Switch the hub off?'), [
+				E('p', {}, [ turnOn
+					? _('The router adds the open network and restarts its Wi-Fi: your home Wi-Fi drops for a few seconds and devices reconnect by themselves. Hardware acceleration is paused while the hub is on.')
+					: _('The router removes the open network and restarts its Wi-Fi: your home Wi-Fi drops for a few seconds. Neighbors connected to the hub lose it.') ]),
+				E('div', { 'class': 'right' }, [
+					E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
+					E('button', { 'class': 'cbi-button cbi-button-action', 'click': ui.createHandlerFn(self, function() {
+						return app.callSwitch(turnOn).then(function() {
+							ui.hideModal();
+							current.busy = true; current.enabled = turnOn;
+							draw(current);
+							/* The answer may be lost while Wi-Fi restarts; keep asking. */
+							window.setTimeout(function() { refresh().catch(function() {}); }, 3000);
+						}).catch(function(e) {
+							ui.hideModal();
+							ui.addNotification(null, E('p', {}, [ _('The hub was not switched: %s').format(String(e.message || e)) ]), 'warning');
+						});
+					}) }, [ turnOn ? _('Switch on') : _('Switch off') ])
+				])
+			]);
+		};
+
+		btnBox.replaceChildren(this.renderButton(current, flip));
+		poll.add(function() { return refresh().catch(function() {}); }, 5);
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, [ _('Comms Hub') ]),
-			statusBox,
-			E('div', { 'class': 'cbi-section' }, [ checkBtn ]),
-			E('div', { 'class': 'cbi-section' }, [ E('h3', {}, [ _('Latest readings') ]), rowsBox ])
+			E('div', { 'class': 'cbi-section' }, [ box, btnBox ])
 		]);
+	},
+
+	renderButton: function(st, flip) {
+		return E('button', {
+			'class': 'cbi-button ' + (st.enabled ? 'cbi-button-negative' : 'cbi-button-action'),
+			'id': 'commshub-switch',
+			'disabled': st.busy ? '' : null,
+			'click': flip
+		}, [ st.enabled ? _('Switch the hub off') : _('Switch the hub on') ]);
 	},
 
 	handleSave: null,

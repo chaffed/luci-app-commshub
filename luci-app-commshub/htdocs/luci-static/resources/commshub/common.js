@@ -7,6 +7,11 @@
  * The calls go to the rpcd object luci.commshub in LuCI; in the GL panel,
  * gl.js stands in for 'rpc' and sends them to the panel's Lua module.
  *
+ * schema() is every setting, once: LuCI's settings.js and the GL panel's
+ * form (gl.js) are both drawn from it. A new setting also needs FIELDS in
+ * /usr/lib/oui-httpd/rpc/commshub, a default in /etc/config/commshub and
+ * load_config in the backend; tests/settings.test.js checks.
+ *
  * Strings passed to .format(): LuCI's String.prototype.format reads a "%"
  * followed by a space or one of "b c o q t m u x X j" as a conversion, so
  * write a literal percent sign as "%%".
@@ -14,35 +19,76 @@
  */
 
 var callStatus = rpc.declare({ object: 'luci.commshub', method: 'status', expect: { '': {} } });
-var callData = rpc.declare({ object: 'luci.commshub', method: 'data', params: [ 'since', 'until' ], expect: { '': {} } });
-var callCheck = rpc.declare({ object: 'luci.commshub', method: 'check', expect: { '': {} } });
-var callSetSecret = rpc.declare({ object: 'luci.commshub', method: 'set_secret', params: [ 'secret' ], expect: { '': {} } });
-var callClear = rpc.declare({ object: 'luci.commshub', method: 'clear', expect: { '': {} } });
+var callSwitch = rpc.declare({ object: 'luci.commshub', method: 'switch', params: [ 'on' ], expect: { '': {} } });
 
-/* CSV text with a header line -> array of objects. The backend keeps
- * commas, quotes and markup out of every field (clean()). */
-function parseCSV(header, text) {
-	var cols = String(header || '').split(','), rows = [];
-	String(text || '').split('\n').forEach(function(line) {
-		if (!line) return;
-		var f = line.split(','), r = {};
-		cols.forEach(function(c, i) { r[c] = f[i] != null ? f[i] : ''; });
-		rows.push(r);
-	});
-	return rows;
+var CHANGES_WIFI = _('While the hub is on, saving this restarts Wi-Fi on the router for a few seconds.');
+
+function schema() {
+	return [
+		{ key: 'ssid', type: 'text', kind: 'ssid', def: 'Hey Neighbor', label: _('Network name'),
+		  desc: _('What neighbors see in their Wi-Fi list. Open: no password.') + ' ' + CHANGES_WIFI },
+		{ key: 'ipaddr', type: 'text', kind: 'ipaddr', def: '192.168.20.1', label: _('Router address on the open network'),
+		  desc: _('The hub\'s address; devices get one from the same range (…10 to …249). It must not be a range another network on this router uses.') },
+		{ key: 'radio_2g', type: 'flag', def: '1', label: _('Broadcast on 2.4 GHz'),
+		  desc: _('Reaches farther and through walls; every phone has it.') },
+		{ key: 'radio_5g', type: 'flag', def: '1', label: _('Broadcast on 5 GHz'),
+		  desc: _('Faster at short range. (6 GHz can\'t carry an open network.)') }
+	];
+}
+
+/* The checks the panel module and the backend make too. */
+var KINDS = {
+	ssid: function(v) {
+		var bytes = unescape(encodeURIComponent(v)).length;
+		if (bytes > 32) return _('At most 32 bytes (Wi-Fi\'s limit); accents and emoji take more than one.');
+		if (/[\x00-\x1f\x7f]/.test(v)) return _('No control characters.');
+		return true;
+	},
+	ipaddr: function(v) {
+		var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v);
+		var msg = _('A private address ending in .1, such as 192.168.20.1 or 10.20.0.1.');
+		if (!m || +m[2] > 255 || +m[3] > 255 || +m[4] !== 1) return msg;
+		var a = +m[1], b = +m[2];
+		return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ? true : msg;
+	}
+};
+
+function checkValue(f, v) {
+	v = String(v == null ? '' : v);
+	if (f.type === 'flag') return true;
+	if (v.trim() === '') return _('This cannot be empty.');
+	return KINDS[f.kind] ? KINDS[f.kind](f.kind === 'ssid' ? v : v.trim()) : true;
+}
+
+/* Why switching on failed, in words. */
+function reasonText(r) {
+	r = String(r || '');
+	if (r.indexOf('ip_in_use:') === 0)
+		return _('The address range is already used by the router\'s "%s" network. Pick another range in Settings.').format(r.substring(10));
+	var known = {
+		bad_ipaddr: _('The router address in Settings is not a private address ending in .1.'),
+		no_radio: _('No Wi-Fi radio to use: turn on 2.4 GHz or 5 GHz in Settings (and in the router\'s Wi-Fi settings).'),
+		commit: _('The router\'s settings could not be saved.')
+	};
+	return known[r] || _('Something went wrong (%s).').format(r);
+}
+
+function bands(list) {
+	var names = { '2g': _('2.4 GHz'), '5g': _('5 GHz') };
+	return (list || []).map(function(b) { return names[b] || b; }).join(_(' and '));
 }
 
 function when(ts) {
 	var d = new Date(+ts * 1000);
-	return isNaN(d) ? '' : d.toLocaleString();
+	return !ts || isNaN(d) ? '' : d.toLocaleString();
 }
 
 return baseclass.extend({
 	callStatus: callStatus,
-	callData: callData,
-	callCheck: callCheck,
-	callSetSecret: callSetSecret,
-	callClear: callClear,
-	parseCSV: parseCSV,
+	callSwitch: callSwitch,
+	schema: schema,
+	checkValue: checkValue,
+	reasonText: reasonText,
+	bands: bands,
 	when: when
 });

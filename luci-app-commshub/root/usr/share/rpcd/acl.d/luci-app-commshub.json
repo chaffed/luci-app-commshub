@@ -3,13 +3,13 @@
 		"description": "Grant access to Comms Hub",
 		"read": {
 			"ubus": {
-				"luci.commshub": [ "status", "data" ]
+				"luci.commshub": [ "status" ]
 			},
 			"uci": [ "commshub" ]
 		},
 		"write": {
 			"ubus": {
-				"luci.commshub": [ "check", "set_secret", "clear" ]
+				"luci.commshub": [ "switch" ]
 			},
 			"uci": [ "commshub" ]
 		}

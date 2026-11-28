@@ -1,16 +1,22 @@
 /*
- * The pages in a real browser: OpenWrt 23.05 with LuCI in a container, the
- * package's files copied in, Chrome driven by playwright-core.
- *   - LuCI: log in, open Overview and Settings, save a setting and a
- *     secret, and check the secret never comes back to the browser.
+ * The pages in a real browser: OpenWrt 23.05 with LuCI in a container made
+ * to look like a GL-BE9300 (tests/fixtures/gl-router.sh), the package's
+ * files copied in, Chrome driven by playwright-core.
+ *   - LuCI: the Overview says the hub is off, the switch asks first and
+ *     turns it on; a network name with markup is shown as text; Settings
+ *     saves a name with quotes and refuses a public address.
  *   - GL.iNet panel: tests/gl/panel.html stands in for the panel (it loads
  *     the view file the way the panel does) and tests/gl/rpc.lua for its
  *     /rpc (the panel's argument check and its limited ngx.pipe), running
- *     the real Lua module.
+ *     the real Lua module. The switch turns the hub off and the router is
+ *     back as it was; Settings refuses a bad address and saves a good one.
+ * The container has no Wi-Fi or network stack to restart: the backend's
+ * no-reload flag (/var/run/commshub/no-reload) is set.
  *
  * Needs docker, Google Chrome and: npm install --no-save playwright-core
  * APP_CHROME=/path/to/chrome picks another Chromium; APP_KEEP=1 leaves the
  * container running (http://127.0.0.1:18580, root / luci-test).
+ * Screenshots go to .test-out/web/.
  * Run: node tests/web.test.js
  */
 var fs = require('fs'), path = require('path'), cp = require('child_process'), http = require('http');
@@ -18,8 +24,8 @@ var fs = require('fs'), path = require('path'), cp = require('child_process'), h
 var ROOT = path.join(__dirname, '..');
 var NAME = 'commshub-test-web', IMAGE = 'commshub-test-web', PORT = 18580;
 var WEB = 'http://127.0.0.1:' + PORT, ROOT_PW = 'luci-test';
-/* Characters that break naive quoting in shell, JSON, UCI and HTML. */
-var SECRET = 'Se cr,e"t\'$x\\`1<b>';
+var SHOTS = path.join(ROOT, '.test-out', 'web');
+var MARKUP = '<img src=x onerror=window.__x=1>';
 
 var playwright;
 try { playwright = require('playwright-core'); }
@@ -33,9 +39,16 @@ function router(script) { return docker([ 'exec', '-i', NAME, 'sh', '-s' ], scri
 function get(url) {
 	return new Promise(function(resolve, reject) { http.get(url, function(res) { res.resume(); resolve(res.statusCode); }).on('error', reject); });
 }
+var SNAP = 'for c in network wireless dhcp firewall; do uci export $c; done | md5sum';
+
+async function waitFor(fn, ms) {
+	for (var t = 0; t < ms; t += 250) { if (await fn()) return true; await sleep(250); }
+	return false;
+}
 
 (async function() {
-	var browser, replies = [], problems = [];
+	var browser, problems = [];
+	fs.mkdirSync(SHOTS, { recursive: true });
 	try {
 		docker([ 'build', '-q', '--platform', 'linux/amd64', '-t', IMAGE, path.join(ROOT, 'tests', 'openwrt') ]);
 		try { docker([ 'rm', '-f', NAME ]); } catch (e) { /* not running */ }
@@ -47,24 +60,21 @@ function get(url) {
 		}
 		router([
 			'set -e',
+			'mkdir -p /var/run/commshub && touch /var/run/commshub/no-reload',
+			'sh /tests/fixtures/gl-router.sh /tmp/ecm',
 			'cp -R /pkg/root/. /',
 			'cp -R /pkg/htdocs/. /www/',
 			'chmod 755 /usr/bin/commshub /usr/libexec/rpcd/luci.commshub /etc/init.d/commshub',
-			'chmod 600 /etc/config/commshub_auth',
-			'uci set commshub.main.enabled=0 && uci commit commshub',
 			'sh /etc/uci-defaults/80_commshub',
 			/* The GL panel stand-in, served by uhttpd. */
 			'mkdir -p /www/gl && cp /tests/gl/panel.html /www/gl/panel.html',
 			'cp /tests/gl/rpc.lua /www/cgi-bin/gl-rpc && chmod 755 /www/cgi-bin/gl-rpc',
-			'printf "%s\\n%s\\n" ' + ROOT_PW + ' ' + ROOT_PW + ' | passwd root >/dev/null 2>&1',
-			'/usr/bin/commshub check >/dev/null 2>&1 || true'
+			'printf "%s\\n%s\\n" ' + ROOT_PW + ' ' + ROOT_PW + ' | passwd root >/dev/null 2>&1'
 		].join('\n'));
+		var before = router(SNAP);
 
 		browser = await playwright.chromium.launch(process.env.APP_CHROME ? { executablePath: process.env.APP_CHROME } : { channel: 'chrome' });
 		var page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
-		page.on('response', function(res) {
-			if (/\/(cgi-bin|ubus)/.test(res.url())) replies.push(res.text().catch(function() { return ''; }));
-		});
 
 		/* ------------------------------------------------------------ LuCI */
 		await page.goto(WEB + '/cgi-bin/luci/');
@@ -76,25 +86,50 @@ function get(url) {
 		page.on('console', function(m) { if (m.type() === 'error') problems.push('console: ' + m.text()); });
 
 		await page.goto(WEB + '/cgi-bin/luci/admin/services/commshub/overview');
-		await page.waitForSelector('text=Latest readings', { timeout: 15000 });
-		ok(await page.isVisible('text=Check now'), 'LuCI Overview shows its readings and the Check now button');
-		ok(await page.isVisible('text=The target did not answer') || await page.isVisible('td >> text=OK'), 'LuCI Overview lists the stored reading');
+		await page.waitForSelector('text="The hub is off."', { timeout: 15000 });
+		ok(await page.isVisible('text=Hey Neighbor'), 'LuCI Overview: the hub is off and names the network it would add');
+		await page.screenshot({ path: path.join(SHOTS, 'luci-off.png') });
+
+		await page.click('#commshub-switch');
+		await page.waitForSelector('text=Switch the hub on?', { timeout: 5000 });
+		ok(await page.isVisible('text=your home Wi-Fi drops for a few seconds'), 'LuCI: the switch warns about the Wi-Fi restart before anything happens');
+		ok(router('uci -q get commshub.main.enabled').trim() === '0', 'LuCI: nothing changes until the warning is confirmed');
+		await page.click('.modal button:has-text("Switch on")');
+		await page.waitForSelector('text="The hub is on."', { timeout: 30000 });
+		if (process.env.APP_DEBUG) console.log('PAGE: ' + (await page.textContent('.cbi-section')) + '\nROUTER: ' + router('commshub status; uci show wireless | grep -c commshub; true'));
+		ok(router('uci -q get wireless.commshub2g.ssid').trim() === 'Hey Neighbor', 'LuCI: Switch on adds the open network on the router');
+		ok(await page.isVisible('text=can reach only this router'), 'LuCI Overview: says the open network has no internet yet');
+		await page.screenshot({ path: path.join(SHOTS, 'luci-on.png') });
+
+		router('uci set commshub.main.ssid=\'' + MARKUP + '\' && uci commit commshub && COMMSHUB_NO_RELOAD=1 commshub apply');
+		await page.reload();
+		await page.waitForSelector('text="The hub is on."', { timeout: 15000 });
+		ok((await page.textContent('.cbi-section')).indexOf(MARKUP) >= 0, 'LuCI Overview: a network name with markup is shown as text');
+		ok(!(await page.evaluate(function() { return window.__x; })), 'LuCI Overview: the markup does not run');
 
 		await page.goto(WEB + '/cgi-bin/luci/admin/services/commshub/settings');
-		await page.waitForSelector('input[type=password]', { timeout: 15000 });
-		await page.selectOption('select[id$="interval"]', '15');
-		await page.fill('input[type=password]', SECRET);
+		var ssidSel = '[id="widget.cbid.commshub.main.ssid"]', ipSel = '[id="widget.cbid.commshub.main.ipaddr"]';
+		await page.waitForSelector(ssidSel, { timeout: 15000 });
+		await page.fill(ipSel, '8.8.8.1');
+		await page.locator(ipSel).blur();
+		/* LuCI marks the field and shows the reason as its tooltip. */
+		await page.waitForSelector(ipSel + '.cbi-input-invalid', { timeout: 5000 });
+		var tip = await page.evaluate(function(sel) {
+			var el = document.querySelector(sel), box = el.closest('.cbi-value');
+			return (box && box.querySelector('[data-tooltip]') || el).getAttribute('data-tooltip') || box.textContent;
+		}, ipSel);
+		ok(/private address ending in \.1/.test(tip || ''), 'LuCI Settings: a public address is refused, with a reason');
+		await page.fill(ipSel, '192.168.20.1');
+		await page.fill(ssidSel, 'Joe\'s "Wi-Fi"');
 		/* "Save" only stages the change in the session; "Save & Apply"
 		 * commits it, then the page must stay open until LuCI confirms:
 		 * leave earlier and rpcd rolls the change back about 90 s later. */
 		await page.click('.cbi-page-actions .cbi-button-apply');
-		await page.waitForSelector('text=Secret saved', { timeout: 15000 });
 		await page.waitForSelector('text=Configuration changes applied', { timeout: 120000 });
-		ok(router('uci -q get commshub.main.interval').trim() === '15', 'LuCI Settings saves a setting');
-		ok(router('uci -q get commshub_auth.main.secret').replace(/\n$/, '') === SECRET, 'LuCI Settings saves the secret exactly, quoting characters and all');
-		await page.reload();
-		await page.waitForSelector('input[type=password]', { timeout: 15000 });
-		ok((await page.inputValue('input[type=password]')) === '', 'LuCI Settings never fills the saved secret back in');
+		ok(router('uci -q get commshub.main.ssid').replace(/\n$/, '') === 'Joe\'s "Wi-Fi"', 'LuCI Settings: saves a network name with quotes exactly');
+		router('COMMSHUB_NO_RELOAD=1 commshub apply');
+		ok(router('uci -q get wireless.commshub5g.ssid').replace(/\n$/, '') === 'Joe\'s "Wi-Fi"', 'the new name reaches the open network');
+		await page.screenshot({ path: path.join(SHOTS, 'luci-settings.png'), fullPage: true });
 
 		/* ---------------------------------------------- GL panel stand-in */
 		await page.goto(WEB + '/gl/panel.html');
@@ -104,21 +139,44 @@ function get(url) {
 			await sleep(200);
 		}
 		ok(!!frame, 'GL panel: the view file shows the app in a frame');
-		await frame.waitForSelector('text=Latest readings', { timeout: 15000 });
-		ok(true, 'GL panel: the LuCI Overview view runs inside the panel');
 		ok(await page.textContent('#menu-label') === 'Comms Hub', 'GL panel: the menu label comes from the i18n file');
+		await frame.waitForSelector('text="The hub is on."', { timeout: 15000 });
+		ok(await frame.isVisible('text=Joe\'s "Wi-Fi"'), 'GL panel: the Overview runs inside the panel and shows the network');
+		await page.screenshot({ path: path.join(SHOTS, 'gl-on.png'), fullPage: true });
+		await frame.click('#commshub-switch');
+		await frame.waitForSelector('text=Switch the hub off?', { timeout: 5000 });
+		await frame.click('#app-modal button:has-text("Switch off")');
+		await frame.waitForSelector('text="The hub is off."', { timeout: 30000 });
+		ok(await waitFor(function() { return router(SNAP) === before; }, 10000), 'GL panel: Switch off puts network, Wi-Fi, DHCP and firewall back byte for byte');
+		ok(router('grep -c "commshub off" /tmp/gl-rpc-spawn.log').trim() === '1', 'GL panel: the switch ran the backend without a shell');
+
 		await frame.click('button[data-page=settings]');
-		await frame.waitForSelector('input[type=password]', { timeout: 15000 });
-		await frame.fill('input[type=text]', '9.9.9.9');
-		await frame.fill('input[type=password]', SECRET + '2');
+		await frame.waitForSelector('#app-f-ssid', { timeout: 15000 });
+		await frame.fill('#app-f-ipaddr', '192.168.20.7');
+		await frame.click('button[type=submit]');
+		await frame.waitForSelector('text=A private address ending in .1', { timeout: 5000 });
+		ok(router('uci -q get commshub.main.ipaddr').trim() === '192.168.20.1', 'GL panel Settings: a bad address is refused and nothing is saved');
+		/* The module checks too: skip the page's own check. */
+		var direct = await frame.evaluate(function() {
+			return window.parent.$request('call', [ 'sid', 'commshub', 'set_config', { values: { ipaddr: '8.8.8.1' } } ], { ignoreCoreErrTips: true })
+				.then(function() { return 'saved'; }, function(e) { return e.type + ':' + e.message; });
+		});
+		ok(direct === 'api:invalid value' && router('uci -q get commshub.main.ipaddr').trim() === '192.168.20.1', 'GL panel module: refuses a bad address sent directly');
+		await frame.fill('#app-f-ipaddr', '10.44.0.1');
+		await frame.fill('#app-f-ssid', 'Maple Street, #4');
+		await frame.uncheck('#app-f-radio_2g');
 		await frame.click('button[type=submit]');
 		await frame.waitForSelector('text=Settings saved', { timeout: 15000 });
-		ok(router('uci -q get commshub.main.target').trim() === '9.9.9.9', 'GL panel: Settings saves a setting through the Lua module');
-		ok(router('uci -q get commshub_auth.main.secret').replace(/\n$/, '') === SECRET + '2', 'GL panel: Settings saves the secret, quoting characters and all');
-		ok(router('cat /tmp/gl-rpc-spawn.log 2>/dev/null').indexOf('cr,e') < 0, 'GL panel: the secret was never a command argument');
+		ok(router('uci -q get commshub.main.ssid').replace(/\n$/, '') === 'Maple Street, #4' && router('uci -q get commshub.main.ipaddr').trim() === '10.44.0.1' &&
+			router('uci -q get commshub.main.radio_2g').trim() === '0', 'GL panel Settings: saves a name with a comma, an address and a band');
+		await page.screenshot({ path: path.join(SHOTS, 'gl-settings.png'), fullPage: true });
 
-		var all = (await Promise.all(replies)).join('\n');
-		ok(all.indexOf('cr,e') < 0 && all.indexOf('Se cr') < 0, 'the secret never came back to the browser in any reply');
+		await page.goto(WEB + '/gl/panel.html?theme=dark');
+		frame = null;
+		for (i = 0; i < 50 && !frame; i++) { frame = page.frames().find(function(f) { return f !== page.mainFrame(); }); await sleep(200); }
+		await frame.waitForSelector('text="The hub is off."', { timeout: 15000 });
+		await page.screenshot({ path: path.join(SHOTS, 'gl-off-dark.png'), fullPage: true });
+
 		ok(problems.length === 0, 'no script errors' + (problems.length ? ': ' + problems.join(' | ') : ''));
 	} catch (e) {
 		ok(false, 'the test ran to the end: ' + (e.stack || e));

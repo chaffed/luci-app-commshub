@@ -31,8 +31,8 @@ find "$WORK/data" -type f -exec chmod 644 {} +
 find "$WORK/data" -type d -exec chmod 755 {} +
 chmod 755 "$WORK/data/usr/bin/commshub" "$WORK/data/etc/init.d/commshub" "$WORK/data/etc/uci-defaults/"* \
 	"$WORK/data/usr/libexec/rpcd/luci.commshub"
-# Root only: the secret's file (and the settings, to be safe).
-chmod 600 "$WORK/data/etc/config/commshub" "$WORK/data/etc/config/commshub_auth"
+# Root only, to be safe.
+chmod 600 "$WORK/data/etc/config/commshub"
 
 SIZE=$(du -sk "$WORK/data" | cut -f1)
 cat > "$WORK/control/control" <<CTRL
@@ -45,10 +45,10 @@ License: MIT
 Section: luci
 Architecture: all
 Installed-Size: $((SIZE * 1024))
-Description: Comms Hub - Turns a GL.iNet / OpenWrt router into a neighborhood emergency hub: an open, filtered Wi-Fi network for texting, calling and email, with a cached local information page.
+Description: Comms Hub - turns a GL.iNet / OpenWrt router into a neighborhood emergency hub: an open, filtered Wi-Fi network for texting, calling and email, with a cached local information page.
 CTRL
 # Files opkg keeps (as <name>-opkg beside them) when they were changed.
-printf '/etc/config/commshub\n/etc/config/commshub_auth\n' > "$WORK/control/conffiles"
+printf '/etc/config/commshub\n' > "$WORK/control/conffiles"
 
 cat > "$WORK/control/postinst" <<'POST'
 #!/bin/sh
@@ -61,8 +61,12 @@ POST
 cat > "$WORK/control/prerm" <<'PRERM'
 #!/bin/sh
 [ -n "$IPKG_INSTROOT" ] && exit 0
+[ "$1" = upgrade ] && exit 0
 /etc/init.d/commshub stop 2>/dev/null
 /etc/init.d/commshub disable 2>/dev/null
+# Switch the hub off: remove its network, Wi-Fi, DHCP and firewall
+# sections and put hardware acceleration back as it was.
+/usr/bin/commshub revert >/dev/null 2>&1
 exit 0
 PRERM
 cat > "$WORK/control/postrm" <<'POSTRM'

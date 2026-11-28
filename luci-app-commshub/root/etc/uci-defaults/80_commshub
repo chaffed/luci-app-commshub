@@ -1,20 +1,16 @@
 #!/bin/sh
 # Runs once after install or upgrade (postinst runs it and removes it).
 # Keep it idempotent: it also runs on every upgrade.
-touch /etc/config/commshub_auth
-chmod 600 /etc/config/commshub_auth
-uci -q get commshub_auth.main >/dev/null || { uci set commshub_auth.main=auth; uci commit commshub_auth; }
-chmod 600 /etc/config/commshub_auth
 # When settings are kept across an upgrade, opkg leaves the package's own
-# copies next to them as <name>-opkg; nothing reads those.
-rm -f /etc/config/commshub-opkg /etc/config/commshub_auth-opkg
+# copy next to them as commshub-opkg; nothing reads it.
+rm -f /etc/config/commshub-opkg
 # The rpcd plugin and the menu entry: visible without a reboot.
 rm -f /tmp/luci-indexcache* 2>/dev/null
 rm -rf /tmp/luci-modulecache 2>/dev/null
 /etc/init.d/rpcd reload 2>/dev/null
 
 # reload_config only notices changes to configs it already has a checksum
-# for; register ours so the first "Save & Apply" restarts the scheduler.
+# for; register ours so the first "Save & Apply" restarts the service.
 if [ -f /var/run/config.md5 ] && ! grep -q '/var/run/config.check/commshub$' /var/run/config.md5; then
 	mkdir -p /var/run/config.check
 	uci show commshub > /var/run/config.check/commshub 2>/dev/null

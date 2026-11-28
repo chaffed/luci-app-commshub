@@ -1,22 +1,43 @@
 # Comms Hub
 
-Turns a GL.iNet / OpenWrt router into a neighborhood emergency hub: an open, filtered Wi-Fi network for texting, calling and email, with a cached local information page.
+Turns a GL.iNet / OpenWrt router into a neighborhood emergency hub. When cell service and home internet are down, the household with an uplink (satellite, cellular, a surviving wired line) switches the hub on. Neighbors join an open Wi-Fi network, **Hey Neighbor**, to text, call over Wi-Fi calling, use messaging apps and email, and read a cached information page. Nothing else gets through, so a small data plan and a battery last for days.
 
-An OpenWrt package (`luci-app-commshub`) with pages in LuCI (Services → Comms Hub) and in the GL.iNet admin panel (Applications → Comms Hub). Tested on OpenWrt 23.05, the release GL.iNet firmware 4.x is built on.
+It follows the plan in [neighborhood-emergency-comms-hub](https://github.com/chaffed/neighborhood-emergency-comms-hub). The work is tracked in [issue #1](https://github.com/chaffed/luci-app-commshub/issues/1).
+
+An OpenWrt package (`luci-app-commshub`) with pages in the GL.iNet admin panel (Applications → Comms Hub) and in LuCI (Services → Comms Hub). Built for a GL-BE9300 (Flint 3) on GL firmware 4.10 (OpenWrt 23.05).
+
+## What works so far
+
+- **One switch.** Switching on adds the open network "Hey Neighbor" on 2.4 and 5 GHz (devices kept apart from each other), its own address range (192.168.20.0/24, IPv4 only, 2-hour leases) and firewall zone. Switching off removes all of it.
+- **Off means untouched.** Nothing outside Comms Hub's own settings changes while the hub is off. Switching on only *adds* sections named `commshub*`; your home network, Wi-Fi, DNS and firewall sections are never edited, and switching off (or removing the package) puts those configs back byte for byte.
+- **Not yet:** devices on the open network can reach only the router. Filtered internet access (texting, calling, email), the welcome page, the information page, speed caps and the data budget come in the next steps ([#3](https://github.com/chaffed/luci-app-commshub/issues/3) to [#7](https://github.com/chaffed/luci-app-commshub/issues/7)).
+
+## Before you switch it on
+
+- **Wi-Fi restarts** when the hub is switched on or off, and when its settings change while it is on: the home Wi-Fi drops for a few seconds and devices reconnect by themselves.
+- **Hardware acceleration is paused while the hub is on**, so that the router sees, counts and limits every connection. Your home network's top speed is lower until the hub is off; speed tests (ISPy, for example) show it.
+- **6 GHz is not used:** Wi-Fi rules don't allow an open network there.
 
 ## Install
 
 Download the `.ipk` from the [latest release](https://github.com/chaffed/luci-app-commshub/releases/latest), copy it to the router and run:
 
 ```sh
-opkg update
 opkg install /tmp/luci-app-commshub_*.ipk
 ```
 
-## Build
+Installing leaves the hub off. Removing the package switches it off first.
+
+From the command line: `commshub on`, `commshub off`, `commshub status`.
+
+## Build and test
 
 ```sh
-scripts/build-ipk.sh        # writes dist/luci-app-commshub_<version>-r<release>_all.ipk
+scripts/build-ipk.sh          # writes dist/luci-app-commshub_<version>-r<release>_all.ipk
+node tests/settings.test.js   # settings agree across the pages, the panel module and the backend
+sh tests/backend.test.sh      # on/off on a stand-in GL-BE9300 (Docker)
+sh tests/install.test.sh      # install, upgrade, remove, reinstall (Docker)
+node tests/web.test.js        # both web UIs in Chrome (Docker; npm install --no-save playwright-core)
 ```
 
 No OpenWrt SDK needed: the package is architecture independent.

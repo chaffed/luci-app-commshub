@@ -5,16 +5,12 @@
     The panel only lets a logged-in administrator call these methods. They
     run /usr/bin/commshub without a shell (arguments are passed as a list)
     and read or write the "commshub" UCI settings. Every value is checked
-    here before it is used or stored (gl-validator.d/commshub.lua turns the
-    panel's own, much stricter check off for set_config and set_secret).
-
-    The panel's ngx.pipe gives a command arguments only (no stdin, no
-    environment), and arguments are visible to every process, so a secret
-    never travels that way: set_secret writes it with UCI directly.
+    here before it is stored (gl-validator.d/commshub.lua turns the panel's
+    own, much stricter check off for set_config).
 
     The panel writes every call to the system log unless the method's name
-    contains "get", "load" or "check"; hence get_status and get_data, which
-    the Overview calls often.
+    contains "get", "load" or "check"; get_status is the one the Overview
+    calls often. Switching the hub on or off is logged, on purpose.
 
     nginx keeps this module in memory once used: the package reloads nginx
     on install so a new version takes effect.
@@ -28,7 +24,6 @@ local uci = require "uci"
 local M = {}
 
 local BIN = "/usr/bin/commshub"
-local AUTH = "/etc/config/commshub_auth"
 
 -- The panel's ngx.pipe is GL's own: spawn(args, opts), then
 -- stdout_read_all() and wait(), nothing else.
@@ -41,100 +36,65 @@ local function spawn(cmd, seconds)
     return out or ""
 end
 
-local function run(args, seconds)
+local function run_json(args, seconds)
     local cmd = { BIN }
     for _, a in ipairs(args) do cmd[#cmd + 1] = a end
-    return spawn(cmd, seconds)
-end
-
-local function run_json(args, seconds)
-    local ok, res = pcall(cjson.decode, run(args, seconds))
+    local ok, res = pcall(cjson.decode, spawn(cmd, seconds))
     if ok and type(res) == "table" then return res end
     return { err_code = -1, err_msg = "Comms Hub did not answer" }
 end
 
-local function int_arg(v, lo, hi, default)
-    v = tonumber(v)
-    if not v or v ~= v then return default end
-    v = math.floor(v)
-    if v < lo then return lo end
-    if v > hi then return hi end
-    return v
-end
-
--- "%.0f", not "%d": the panel's Lua may use 32-bit integers.
-local function whole(n) return string.format("%.0f", n) end
-
 --[[
     @method-name: get_status
-    @method-desc: Scheduler state and the latest reading. Says whether a secret is saved, never what it is.
+    @method-desc: On or off, the open network's name and range, devices connected, and why switching on failed, if it did.
 --]]
 M.get_status = function()
     return run_json({ "status" })
 end
 
 --[[
-    @method-name: get_data
-    @method-desc: Stored readings of a period, as CSV text.
-    @in number since  Unix time.
-    @in number until  Unix time (default: now).
+    @method-name: switch
+    @method-desc: Switch the hub on or off. Returns at once; the change takes a few seconds (get_status says when it is done).
+    @in bool on
 --]]
-M.get_data = function(params)
-    params = params or {}
-    local args = { "data", whole(int_arg(params.since, 0, 4294967295, 0)) }
-    if params["until"] ~= nil then
-        args[#args + 1] = whole(int_arg(params["until"], 0, 4294967295, 4294967295))
+M.switch = function(params)
+    local on = type(params) == "table" and params.on
+    if on ~= true and on ~= false and on ~= 1 and on ~= 0 and on ~= "1" and on ~= "0" then
+        return { err_code = -1, err_msg = "say on or off", field = "on" }
     end
-    return run_json(args, 60)
-end
-
---[[
-    @method-name: check
-    @method-desc: Take a reading now and return the new status.
---]]
-M.check = function()
-    run({ "check" }, 90)
-    return run_json({ "status" })
-end
-
---[[
-    @method-name: clear
-    @method-desc: Delete the stored history.
---]]
-M.clear = function()
-    return run_json({ "clear" }, 60)
+    local want = (on == true or on == 1 or on == "1") and "on" or "off"
+    return run_json({ want }, 20)
 end
 
 -- ------------------------------------------------------------- settings --
 
-local function range(lo, hi)
-    return function(v)
-        return v:match("^%d+$") ~= nil and #v <= 10 and tonumber(v) >= lo and tonumber(v) <= hi
-    end
-end
+local function flag(v) return v == "0" or v == "1" end
 
-local function text(max)
-    return function(v) return #v <= max and not v:find("[%z\1-\31\127]") end
-end
+-- A Wi-Fi network name: 1 to 32 bytes, no control characters.
+local function ssid(v) return #v >= 1 and #v <= 32 and not v:find("[%z\1-\31\127]") end
 
-local function host(v)
-    return v:match("^[%w%.:_%-]+$") ~= nil and v:sub(1, 1) ~= "-" and #v <= 253
+-- A private /24 with the router at .1 (10.x.y.1, 172.16-31.y.1, 192.168.y.1).
+local function ipaddr(v)
+    local a, b, c, d = v:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+    if not a or #a > 3 or #b > 3 or #c > 3 or #d > 3 then return false end
+    a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+    if b > 255 or c > 255 or d ~= 1 then return false end
+    return a == 10 or (a == 172 and b >= 16 and b <= 31) or (a == 192 and b == 168)
 end
 
 -- Every setting the panel may change, with the check its value must pass.
--- Keep in step with LuCI's settings.js and the form in gl.js
--- (tests/settings.test.js checks).
+-- Keep in step with schema() in common.js (tests/settings.test.js checks).
 local FIELDS = {
-    enabled = { check = function(v) return v == "0" or v == "1" end },
-    interval = { check = range(1, 60) },
-    target = { check = host },
-    history_days = { optional = true, check = range(1, 730) },
+    ssid = { check = ssid },
+    ipaddr = { check = ipaddr },
+    radio_2g = { check = flag },
+    radio_5g = { check = flag },
 }
 M.FIELDS = FIELDS
 
 --[[
     @method-name: get_config
-    @method-desc: Current settings. The secret is not among them.
+    @method-desc: Current settings.
 --]]
 M.get_config = function()
     local c = uci.cursor()
@@ -149,7 +109,7 @@ end
 
 --[[
     @method-name: set_config
-    @method-desc: Check and store settings. Nothing is stored unless every value is valid.
+    @method-desc: Check and store settings. Nothing is stored unless every value is valid. While the hub is on, the service applies them within a minute (Wi-Fi restarts).
     @in object values  setting -> value
 --]]
 M.set_config = function(params)
@@ -166,55 +126,21 @@ M.set_config = function(params)
         if type(v) == "boolean" then
             v = v and "1" or "0"
         elseif type(v) == "number" then
-            v = (v == math.floor(v)) and whole(v) or tostring(v)
+            v = string.format("%.0f", v)
         elseif type(v) ~= "string" then
             return { err_code = -1, err_msg = "invalid value", field = key }
         end
-        v = v:match("^%s*(.-)%s*$")
-        if v == "" then
-            if not field.optional then
-                return { err_code = -1, err_msg = "this setting cannot be empty", field = key }
-            end
-            changes[#changes + 1] = { key, false }
-        elseif not field.check(v) then
+        if key ~= "ssid" then v = v:match("^%s*(.-)%s*$") end
+        if not field.check(v) then
             return { err_code = -1, err_msg = "invalid value", field = key }
-        else
-            changes[#changes + 1] = { key, v }
         end
+        changes[#changes + 1] = { key, v }
     end
     local c = uci.cursor()
     if not c:get("commshub", "main") then c:set("commshub", "main", "commshub") end
-    for _, ch in ipairs(changes) do
-        if ch[2] == false then c:delete("commshub", "main", ch[1]) else c:set("commshub", "main", ch[1], ch[2]) end
-    end
+    for _, ch in ipairs(changes) do c:set("commshub", "main", ch[1], ch[2]) end
     c:commit("commshub")
-    -- The scheduler re-reads its settings at least once a minute.
     return { saved = true }
-end
-
---[[
-    @method-name: set_secret
-    @method-desc: Store the secret (root-only file). It cannot be read back.
-    @in string secret
---]]
-M.set_secret = function(params)
-    local s = type(params) == "table" and params.secret
-    if type(s) ~= "string" or s == "" then
-        return { err_code = -1, err_msg = "no secret was sent", field = "secret" }
-    end
-    if not text(128)(s) then
-        return { err_code = -1, err_msg = "invalid value", field = "secret" }
-    end
-    -- The file must exist and be root only before the secret goes in
-    -- (UCI keeps a file's mode when it rewrites it).
-    local f = io.open(AUTH, "a")
-    if f then f:close() end
-    spawn({ "/bin/chmod", "600", AUTH }, 10)
-    local c = uci.cursor()
-    if not c:get("commshub_auth", "main") then c:set("commshub_auth", "main", "auth") end
-    c:set("commshub_auth", "main", "secret", s)
-    c:commit("commshub_auth")
-    return { ok = true }
 end
 
 return M

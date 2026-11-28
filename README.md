@@ -10,8 +10,9 @@ An OpenWrt package (`luci-app-commshub`) with pages in the GL.iNet admin panel (
 
 - **Hey Neighbor, always on (Prepared mode).** Switching the hub on adds the open network "Hey Neighbor" on 2.4 and 5 GHz (devices kept apart from each other), its own address range (192.168.20.0/24, IPv4 only, 2-hour leases) and firewall zone. There is no internet on it.
 - **A welcome page.** Anyone who joins sees a one-screen page: what the network is, who runs it (a line you set), a note, "call 911", and how to get ready (Wi-Fi calling, a short message for family, a power bank). Phones treat the network as "sign-in needed": they show the page and keep using cellular for their data. Any plain web address, or `hub.lan`, opens it; from your home network you can preview it at the router's address, port 8480.
+- **An offline library.** With a USB drive plugged in, the Overview offers a copy of ready.gov (English and Spanish, about 2 GB each) from Kiwix's archives. Downloads happen only when you click, over your home internet, with the size shown first; each file is checked against Kiwix's SHA-256 before use, and an interrupted download carries on where it stopped. While the hub is on, neighbors read it from the welcome page's "Read offline" links, with no internet needed. The reader (Kiwix's `kiwix-serve`, about 20 MB) is downloaded the same way and checked against a pinned hash.
 - **Off means untouched.** Nothing outside Comms Hub's own settings changes while the hub is off. Switching on only *adds* sections named `commshub*`; your home network, Wi-Fi, DNS and firewall sections are never edited, and switching off (or removing the package) puts those configs back byte for byte.
-- **Coming next:** an offline preparedness library (a cached ready.gov), then Emergency mode with filtered internet (texting, calling, email), the information page, speed caps and a data budget. See [issue #1](https://github.com/chaffed/luci-app-commshub/issues/1).
+- **Coming next:** Emergency mode with filtered internet (texting, calling, email), the information page, speed caps and a data budget. See [issue #1](https://github.com/chaffed/luci-app-commshub/issues/1).
 
 ## Before you switch it on
 
@@ -38,6 +39,7 @@ scripts/build-ipk.sh          # writes dist/luci-app-commshub_<version>-r<releas
 node tests/settings.test.js   # settings agree across the pages, the panel module and the backend
 sh tests/backend.test.sh      # on/off on a stand-in GL-BE9300 (Docker)
 sh tests/install.test.sh      # install, upgrade, remove, reinstall (Docker)
+sh tests/library.test.sh      # the library against a stand-in for Kiwix's servers (Docker; run before web.test.js)
 node tests/web.test.js        # both web UIs in Chrome (Docker; npm install --no-save playwright-core)
 ```
 

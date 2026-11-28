@@ -8,12 +8,26 @@
 
 case "$1" in
 	list)
-		echo '{"status":{},"switch":{"on":false}}'
+		echo '{"status":{},"switch":{"on":false},"install_reader":{},"fetch_archive":{"name":"str"},"remove_archive":{"name":"str"}}'
 		;;
 	call)
 		case "$2" in
 			status)
 				/usr/bin/commshub status
+				;;
+			install_reader)
+				/usr/bin/commshub library reader
+				;;
+			fetch_archive|remove_archive)
+				read -r input
+				json_load "$input"
+				json_get_var name name
+				case $name in ''|*[!A-Za-z0-9._-]*) echo '{"ok":false}'; exit 0 ;; esac
+				if [ "$2" = fetch_archive ]; then
+					/usr/bin/commshub library fetch "$name"
+				else
+					/usr/bin/commshub library remove "$name"
+				fi
 				;;
 			switch)
 				read -r input

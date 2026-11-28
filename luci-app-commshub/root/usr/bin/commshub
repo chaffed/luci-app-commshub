@@ -31,7 +31,7 @@
 # shellcheck shell=dash
 
 CONFIG=commshub
-VERSION=0.2.0   # the package's PKG_VERSION
+VERSION=0.3.0   # the package's PKG_VERSION
 STATE_DIR=${COMMSHUB_STATE_DIR:-/etc/commshub}
 RUN_DIR=${COMMSHUB_RUN_DIR:-/var/run/commshub}
 ECM_DIR=${COMMSHUB_ECM_DIR:-/sys/kernel/debug/ecm}
@@ -181,7 +181,8 @@ our_sections() { # $1=config: the commshub* sections in it
 sections_present() {
 	local b s
 	for s in network.commshub network.commshub_br dhcp.commshub dhcp.commshub_name firewall.commshub \
-		firewall.commshub_dhcp firewall.commshub_dns firewall.commshub_web firewall.commshub_portal; do
+		firewall.commshub_dhcp firewall.commshub_dns firewall.commshub_web firewall.commshub_portal \
+		firewall.commshub_library; do
 		UCI get "$s" >/dev/null || return 1
 	done
 	for b in $RADIOS; do UCI get "wireless.commshub$b" >/dev/null || return 1; done
@@ -269,6 +270,12 @@ add_sections() {
 	UCI set firewall.commshub_web.proto=tcp
 	UCI set firewall.commshub_web.dest_port="$WEB_PORT"
 	UCI set firewall.commshub_web.target=ACCEPT
+	UCI set firewall.commshub_library=rule
+	UCI set firewall.commshub_library.name=Comms-Hub-Library
+	UCI set firewall.commshub_library.src=commshub
+	UCI set firewall.commshub_library.proto=tcp
+	UCI set firewall.commshub_library.dest_port="$LIBRARY_PORT"
+	UCI set firewall.commshub_library.target=ACCEPT
 	UCI set firewall.commshub_portal=redirect
 	UCI set firewall.commshub_portal.name=Comms-Hub-Welcome-Redirect
 	UCI set firewall.commshub_portal.src=commshub
@@ -321,7 +328,26 @@ sync_service() {
 
 web_running() { pgrep -f "uhttpd .*-p 0.0.0.0:$WEB_PORT" >/dev/null 2>&1; }
 
+# While on: the page is served, and the library exactly when it can be (a
+# drive plugged in or pulled out changes that).
+instances_ok() {
+	web_running || return 1
+	if library_ready; then library_running; else ! library_running; fi
+}
+
 # --------------------------------------------------------- the welcome page
+
+# The page's library section: the archives on the drive, while served.
+library_html() {
+	local name title lang _approx
+	library_ready || return 0
+	printf '%s\n' '<h2>Read offline</h2>' '<p>A library on this hub, no internet needed:</p>' '<ul>'
+	printf '%s\n' "$CATALOG" | while IFS='|' read -r name title lang _approx; do
+		[ -s "$(lib_dir)/$name.zim" ] || continue
+		printf '<li><a href="http://%s:%s/content/%s">%s</a> (%s)</li>\n' "$IPADDR" "$LIBRARY_PORT" "$name" "$(html "$title")" "$(html "$lang")"
+	done
+	printf '</ul>\n'
+}
 
 # Every other address on the web server answers with a redirect to the
 # page. Phones decide "sign-in needed" from it: Android only for 200-399
@@ -365,6 +391,7 @@ HTML
 		printf '%s\n' '<div class="box call"><strong>Life-threatening emergency? Call 911.</strong></div>' \
 			'<h2>If phones and internet go down</h2>'
 		printf '<p>This network may open for texting, Wi-Fi calling and email, with news for the neighborhood on this page. Join &#8220;%s&#8221; and open any web page to get here.</p>\n' "$(html "$SSID")"
+		library_html
 		cat <<'HTML'
 <h2>Get ready now</h2>
 <ul>
@@ -464,7 +491,7 @@ apply_locked() {
 		write_page
 		if [ "$(applied_get on)" = 1 ] && [ "$(applied_get hash)" = "$hash" ] && sections_present; then
 			ecm_pause
-			web_running || sync_service
+			instances_ok || sync_service
 			# Settings put back after a failed change: clear the failure.
 			grep -q ' failed:' "$RUN_DIR/result" 2>/dev/null && result ok
 			return 0
@@ -482,6 +509,7 @@ apply_locked() {
 			return 1
 		fi
 		applied_set hash "$hash"
+		write_page   # again: now that the hub is on, the library can be listed
 		ecm_pause
 		reload_router
 		sync_service
@@ -501,7 +529,7 @@ apply_locked() {
 		else
 			ecm_restore
 			rm -f "$(APPLIED)"
-			web_running && sync_service
+			if web_running || library_running; then sync_service; fi
 		fi
 	fi
 	return 0
@@ -581,9 +609,231 @@ do_status() {
 		"$(json_str "$SSID")" "$(json_str "$IPADDR")" "$(json_str "${PREFIX:+$PREFIX.0/24}")" "$radios"
 	printf '"web":%s,"web_port":%s,"hub_name":%s,"lan_ip":%s,' \
 		"$(web_running && echo true || echo false)" "$WEB_PORT" "$(json_str "$HUB_NAME")" "$(json_str "$(uci -q get network.lan.ipaddr)")"
+	printf '"library":%s,' "$(library_json)"
 	printf '"stations":%s,"leases":%s,"accel_paused":%s,"since":%s,"result_at":%s,"problem":%s}\n' \
 		"$(json_num "$( [ "$on" = 1 ] && stations)")" "$(json_num "$( [ "$on" = 1 ] && leases || echo 0)")" \
 		"$(ecm_paused && echo true || echo false)" "$(json_num "$(applied_get at)")" "$(json_num "$at")" "$(json_str "$reason")"
+}
+
+# ------------------------------------------------------------------ library
+
+# An offline library for the open network: Kiwix's kiwix-serve reading ZIM
+# archives from a USB drive, on port 8481 while the hub is on. The reader
+# and the archives are downloaded only when the operator asks, onto the
+# drive, and checked (SHA-256) before use. Layout on the drive:
+#   commshub/bin/kiwix-serve        the reader (pinned version and hash)
+#   commshub/library/NAME.zim       an archive; NAME.meta beside it
+#   commshub/library/NAME.zim.part  a download in progress (resumed)
+#   commshub/tmp/                   the reader's download while unpacking
+# Every removal below names a path under "${DRIVE:?}/commshub/": DRIVE is
+# set only to a checked drive folder, and the :? makes an empty one an
+# error instead of a path at the top of the filesystem.
+#
+# The archives the page offers. NAME|title|language|approximate bytes (the
+# size shown before a download; the real one comes from Kiwix). A name
+# must also be in Kiwix's catalog (library.kiwix.org), which gives its
+# current file.
+CATALOG='ready.gov_en_all|Ready.gov|English|2063895408
+ready.gov_es_all|Ready.gov|Español|2040000000'
+LIBRARY_PORT=8481
+KIWIX_VERSION=3.8.2
+KIWIX_RELEASES=${COMMSHUB_KIWIX_RELEASES:-https://download.kiwix.org/release/kiwix-tools}
+KIWIX_CATALOG=${COMMSHUB_KIWIX_CATALOG:-https://library.kiwix.org}
+# SHA-256 of Kiwix's static musl builds of kiwix-tools 3.8.2 (checked
+# against Kiwix's own MD5 lists when pinned).
+kiwix_build() { # -> "file sha256" for this router's processor
+	case ${COMMSHUB_ARCH:-$(uname -m)} in
+		aarch64) echo "kiwix-tools_linux-aarch64-musl-$KIWIX_VERSION.tar.gz 87292a760c115ada0d185d76a15626247b447809cbc67ded623c9629283b2ae2" ;;
+		x86_64) echo "kiwix-tools_linux-x86_64-musl-$KIWIX_VERSION.tar.gz 6a09e5e054b606f03d1705cfca4ddab90cb2417c9effeb8382acb6066843e1fa" ;;
+		*) return 1 ;;
+	esac
+}
+
+# Filesystems that are the router's own memory or flash, never a drive.
+internal_fs() {
+	case $1 in rootfs|overlay|overlayfs|squashfs|jffs2|ubifs|tmpfs|ramfs|devtmpfs|proc|sysfs|debugfs|cgroup*|devpts|pstore|tracefs|bpf) return 0 ;; esac
+	return 1
+}
+
+# The mount a path lives on (longest prefix in /proc/mounts): "dir fstype".
+mount_of() {
+	awk -v p="$1" '{ d = $2; gsub(/\\040/, " ", d)
+		if ((p == d || index(p, (d == "/" ? "/" : d "/")) == 1) && length(d) > best) { best = length(d); m = d " " $3 } }
+		END { if (m != "") print m }' /proc/mounts
+}
+
+# The drive the library lives on: COMMSHUB_DRIVE (tests), else the first
+# mounted USB drive. An unplugged drive's mount point is a plain folder in
+# RAM: nothing is used unless the folder really is on a drive.
+DRIVE=''
+find_drive() {
+	local d m fs
+	DRIVE=''
+	for d in ${COMMSHUB_DRIVE:-$(awk '$2 ~ "^/tmp/mountd/" || $2 ~ "^/mnt/" { print $2 }' /proc/mounts)}; do
+		[ -d "$d" ] || continue
+		d=$(cd "$d" && pwd -P) || continue
+		m=$(mount_of "$d"); fs=${m##* }
+		if [ -z "$m" ] || [ "${m% *}" = / ] || internal_fs "$fs"; then continue; fi
+		case $d in /*/*) ;; *) continue ;; esac
+		DRIVE=$d
+		return 0
+	done
+	return 1
+}
+lib_dir() { echo "${DRIVE:?}/commshub/library"; }
+reader() { echo "${DRIVE:?}/commshub/bin/kiwix-serve"; }
+reader_ok() { [ -n "$DRIVE" ] && [ -x "$(reader)" ]; }
+in_catalog() {
+	case $1 in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+	printf '%s\n' "$CATALOG" | grep -q "^$1|"
+}
+
+# The archives on the drive, one path per line.
+archives() { [ -n "$DRIVE" ] && ls "$(lib_dir)"/*.zim 2>/dev/null; }
+
+# The library is served while the hub is on and the drive holds the reader
+# and at least one archive.
+library_ready() {
+	grep -q '^hash=' "$STATE_DIR/applied" 2>/dev/null && find_drive && reader_ok && [ -n "$(archives)" ]
+}
+library_running() { pgrep -f "kiwix-serve .*--port=$LIBRARY_PORT" >/dev/null 2>&1; }
+
+free_kb() { df -k "$1" 2>/dev/null | awk 'NR == 2 { print $4 }'; }
+
+lib_result() { mkdir -p "$RUN_DIR"; echo "$(date +%s) $1" > "$RUN_DIR/library.result"; }
+lib_job() {
+	mkdir -p "$RUN_DIR"
+	if [ -n "$1" ]; then echo "$1" > "$RUN_DIR/library.job"; else rm -f "${RUN_DIR:?}/library.job"; fi
+}
+
+# curl for downloads: follow redirects, retry, resume a .part.
+get() { curl -fsSL --retry 3 --connect-timeout 20 "$@" 2>/dev/null; }
+
+sha_ok() { [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$2" ]; }
+
+# Install the reader: Kiwix's static build for this processor, checked
+# against the pinned SHA-256, onto the drive.
+do_reader() {
+	local build file sum
+	find_drive || { lib_result failed:no_drive; return 1; }
+	build=$(kiwix_build) || { lib_result failed:unsupported; return 1; }
+	file=${build% *}; sum=${build#* }
+	lib_job reader
+	mkdir -p "${DRIVE:?}/commshub/tmp" "${DRIVE:?}/commshub/bin" || { lib_job; lib_result failed:not_writable; return 1; }
+	if ! get -C - -o "${DRIVE:?}/commshub/tmp/reader.tar.gz" "$KIWIX_RELEASES/$file"; then
+		lib_job; lib_result failed:download; return 1
+	fi
+	if ! sha_ok "${DRIVE:?}/commshub/tmp/reader.tar.gz" "$sum"; then
+		rm -f "${DRIVE:?}/commshub/tmp/reader.tar.gz"; lib_job; lib_result failed:checksum; return 1
+	fi
+	if ! tar -xzf "${DRIVE:?}/commshub/tmp/reader.tar.gz" -O "${file%.tar.gz}/kiwix-serve" > "${DRIVE:?}/commshub/tmp/kiwix-serve" 2>/dev/null ||
+		[ ! -s "${DRIVE:?}/commshub/tmp/kiwix-serve" ]; then
+		lib_job; lib_result failed:unpack; return 1
+	fi
+	chmod 755 "${DRIVE:?}/commshub/tmp/kiwix-serve" && mv "${DRIVE:?}/commshub/tmp/kiwix-serve" "$(reader)"
+	rm -f "${DRIVE:?}/commshub/tmp/reader.tar.gz"
+	echo "$KIWIX_VERSION" > "${DRIVE:?}/commshub/bin/version"
+	lib_job; lib_result ok
+	log "library reader installed (kiwix-serve $KIWIX_VERSION)"
+	sync_library
+}
+
+# Download archive NAME: its current file and SHA-256 from Kiwix's
+# catalog and metalink, enough free space (with 200 MB to spare), then the
+# file (resumed), checked before it replaces anything.
+do_fetch() {
+	local name=$1 xml meta url size sum date need part
+	in_catalog "$name" || { lib_result failed:unknown; return 1; }
+	find_drive || { lib_result failed:no_drive; return 1; }
+	mkdir -p "$(lib_dir)" || { lib_result failed:not_writable; return 1; }
+	part="$(lib_dir)/$name.zim.part"
+	lib_job "fetch $name 0"
+	xml=$(get "$KIWIX_CATALOG/catalog/v2/entries?name=$name")
+	meta=$(printf '%s' "$xml" | grep -o 'href="[^"]*\.zim\.meta4"' | head -n 1 | sed 's/^href="//; s/"$//')
+	[ -n "$meta" ] || { lib_job; lib_result failed:catalog; return 1; }
+	xml=$(get "$meta")
+	size=$(printf '%s' "$xml" | sed -n 's:.*<size>\([0-9]*\)</size>.*:\1:p' | head -n 1)
+	sum=$(printf '%s' "$xml" | sed -n 's:.*<hash type="sha-256">\([0-9a-f]*\)</hash>.*:\1:p' | head -n 1)
+	url=${meta%.meta4}
+	date=$(printf '%s' "$url" | sed -n 's:.*_\([0-9][0-9][0-9][0-9]-[0-9][0-9]\)[a-z]*\.zim$:\1:p')
+	[ -n "$size" ] && [ -n "$sum" ] || { lib_job; lib_result failed:catalog; return 1; }
+	need=$(( size / 1024 + 204800 ))
+	[ -s "$part" ] && need=$(( need - $(du -k "$part" | cut -f1) ))
+	[ "$(free_kb "$(lib_dir)")" -ge "$need" ] 2>/dev/null || { lib_job; lib_result failed:no_space; return 1; }
+	lib_job "fetch $name $size"
+	if ! get -C - -o "$part" "$url"; then
+		lib_job; lib_result failed:download; return 1
+	fi
+	if ! sha_ok "$part" "$sum"; then
+		rm -f "$part"; lib_job; lib_result failed:checksum; return 1
+	fi
+	mv "$part" "$(lib_dir)/$name.zim"
+	printf 'date=%s\nsize=%s\nsha256=%s\nurl=%s\n' "$date" "$size" "$sum" "$url" > "$(lib_dir)/$name.meta"
+	lib_job; lib_result ok
+	log "library: $name ($date) downloaded and checked"
+	sync_library
+}
+
+do_remove() {
+	local name=$1
+	if ! in_catalog "$name" || ! find_drive; then echo '{"ok":false}'; return 1; fi
+	rm -f "$(lib_dir)/$name.zim" "$(lib_dir)/$name.zim.part" "$(lib_dir)/$name.meta"
+	sync_library
+	echo '{"ok":true}'
+}
+
+# After the library changes: serve the new set, and list it on the page.
+sync_library() {
+	load_config
+	write_page
+	sync_service
+}
+
+lib_busy() { local pid; read -r pid 2>/dev/null < "$RUN_DIR/library.pid" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }
+
+# Start a library job in the background (fully detached, one at a time).
+lib_start() {
+	mkdir -p "$RUN_DIR"
+	if lib_busy; then echo '{"ok":false,"busy":true}'; return 1; fi
+	if [ "${COMMSHUB_FOREGROUND:-}" = 1 ]; then
+		"$@" >/dev/null 2>&1
+	elif command -v start-stop-daemon >/dev/null 2>&1; then
+		start-stop-daemon -S -b -m -p "$RUN_DIR/library.pid" -x /usr/bin/commshub -- library-job "$@"
+	else
+		/usr/bin/commshub library-job "$@" </dev/null >/dev/null 2>&1 &
+		echo $! > "$RUN_DIR/library.pid"
+	fi
+	echo '{"ok":true}'
+}
+
+# The library's part of status, as a JSON object.
+library_json() {
+	local name title lang approx sep='' job at res reason done_b=0 f installed
+	find_drive
+	job=''
+	lib_busy && read -r job 2>/dev/null < "$RUN_DIR/library.job"
+	read -r at res 2>/dev/null < "$RUN_DIR/library.result"
+	reason=''; case $res in failed:*) reason=${res#failed:} ;; esac
+	case $job in fetch\ *)
+		f="$(lib_dir)/$(echo "$job" | cut -d' ' -f2).zim.part"
+		[ -e "$f" ] && done_b=$(( $(du -k "$f" | cut -f1) * 1024 )) ;;
+	esac
+	printf '{"drive":%s,"free_kb":%s,"reader":%s,"running":%s,"port":%s,"job":%s,"done_bytes":%s,"result_at":%s,"problem":%s,"archives":[' \
+		"$(json_str "$DRIVE")" "$(json_num "$( [ -n "$DRIVE" ] && free_kb "$DRIVE")")" \
+		"$(reader_ok && json_str "$(cat "${DRIVE:?}/commshub/bin/version" 2>/dev/null)" || printf null)" \
+		"$(library_running && echo true || echo false)" "$LIBRARY_PORT" "$(json_str "$job")" "$done_b" \
+		"$(json_num "$at")" "$(json_str "$reason")"
+	printf '%s\n' "$CATALOG" | while IFS='|' read -r name title lang approx; do
+		[ -n "$name" ] || continue
+		installed=false; f=''
+		if [ -n "$DRIVE" ] && [ -s "$(lib_dir)/$name.zim" ]; then installed=true; f="$(lib_dir)/$name.meta"; fi
+		printf '%s{"name":%s,"title":%s,"lang":%s,"approx":%s,"installed":%s,"date":%s,"size":%s}' "$sep" \
+			"$(json_str "$name")" "$(json_str "$title")" "$(json_str "$lang")" "$(json_num "$approx")" "$installed" \
+			"$(json_str "$( [ -n "$f" ] && sed -n 's/^date=//p' "$f" 2>/dev/null)")" \
+			"$(json_num "$( [ -n "$f" ] && sed -n 's/^size=//p' "$f" 2>/dev/null)")"
+		sep=,
+	done
+	printf ']}'
 }
 
 # ------------------------------------------------------------------- daemon
@@ -615,9 +865,26 @@ case "$1" in
 		;;
 	status) do_status ;;
 	page) load_config; write_page ;;
+	library)
+		case "$2" in
+			reader) lib_start do_reader ;;
+			fetch)
+				if in_catalog "$3"; then lib_start do_fetch "$3"; else echo '{"ok":false}'; exit 1; fi
+				;;
+			remove) do_remove "$3" ;;
+			ready) library_ready ;;
+			files) find_drive && archives ;;
+			reader-path) find_drive && reader_ok && reader ;;
+			*) library_json; echo ;;
+		esac
+		;;
+	library-job)
+		shift
+		case "$1" in do_reader|do_fetch) "$@" ;; *) exit 2 ;; esac
+		;;
 	daemon) do_daemon ;;
 	*)
-		echo "usage: commshub on|off|apply|revert|status|page|daemon" >&2
+		echo "usage: commshub on|off|apply|revert|status|page|library [reader|fetch NAME|remove NAME]|daemon" >&2
 		exit 2
 		;;
 esac

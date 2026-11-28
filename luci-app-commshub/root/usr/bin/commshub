@@ -350,8 +350,18 @@ changed() { [ "$(printf '%s\n' "$BEFORE_SUMS" | grep "^$1=")" != "$(config_sums 
 # takes the home Wi-Fi away for about a minute. Tests whose container has
 # no network stack to restart skip this: COMMSHUB_NO_RELOAD=1, or the file
 # $RUN_DIR/no-reload (in RAM) for the runs the web pages start.
+# NFT_CHANGED: the hub's firewall files changed too (they are not in the
+# firewall's uci config, so its checksum does not show it). Tests that
+# skip the restarts get the list of what would have restarted in
+# $RUN_DIR/reloads.
 reload_router() {
-	[ "${COMMSHUB_NO_RELOAD:-}" = 1 ] || [ -e "$RUN_DIR/no-reload" ] && return 0
+	if [ "${COMMSHUB_NO_RELOAD:-}" = 1 ] || [ -e "$RUN_DIR/no-reload" ]; then
+		{ { changed network || changed wireless; } && echo network
+		changed wireless && echo wifi
+		{ changed firewall || [ -n "${NFT_CHANGED:-}" ]; } && echo firewall
+		changed dhcp && echo dnsmasq; } > "$RUN_DIR/reloads"
+		return 0
+	fi
 	if changed network || changed wireless; then
 		/etc/init.d/network reload >/dev/null 2>&1
 	fi
@@ -368,7 +378,7 @@ reload_router() {
 			wifi reload >/dev/null 2>&1
 		fi
 	fi
-	changed firewall && /etc/init.d/firewall reload >/dev/null 2>&1
+	{ changed firewall || [ -n "${NFT_CHANGED:-}" ]; } && /etc/init.d/firewall reload >/dev/null 2>&1
 	changed dhcp && /etc/init.d/dnsmasq reload >/dev/null 2>&1
 	return 0
 }
@@ -630,7 +640,7 @@ apply_locked() {
 		applied_set on 1
 		[ -n "$(applied_get at)" ] || applied_set at "$(date +%s)"
 		remove_sections
-		write_nft >/dev/null
+		NFT_CHANGED=$(write_nft)
 		write_dns >/dev/null
 		add_sections
 		if ! commit_all; then
@@ -1036,8 +1046,12 @@ apply_mode() {
 	local fw dns before
 	before=$(applied_get mode)
 	fw=$(write_nft); dns=$(write_dns)
+	# Also when the hub's rules are not in the running firewall (it was
+	# reloaded while a file was missing, or an upgrade wrote the same file).
+	nft list chain inet fw4 commshub_caps >/dev/null 2>&1 || fw=missing
 	if [ -n "$fw" ] && [ "${COMMSHUB_NO_RELOAD:-}" != 1 ] && [ ! -e "$RUN_DIR/no-reload" ]; then
 		/etc/init.d/firewall reload >/dev/null 2>&1
+		log "firewall reloaded ($fw)"
 	fi
 	[ -n "$dns" ] && sync_service
 	if [ "$MODE" = emergency ]; then

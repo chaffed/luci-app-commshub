@@ -44,6 +44,12 @@ check "grep -q \"limit rate over 32 kbytes/second burst 64 kbytes\" \$N && grep 
 check "grep -q \"limit rate over 8 kbytes/second\" \$N && grep -q \"limit rate over 4 kbytes/second\" \$N" "strict caps: 64 and 32 kbit/s"
 check "grep -q \"ip daddr 192.168.20.0/24 counter name commshub_down\" \$N && grep -q \"ip saddr 192.168.20.0/24 counter name commshub_up\" \$N" "only the open network'"'"'s traffic is counted"
 check "uci -q get dhcp.commshub.dhcp_option | grep -q \"43,ANDROID_METERED\"" "Android is told the network is metered"
+# An upgrade that changes only the hub'"'"'s firewall file and adds a section
+# elsewhere (here: the metered hint) must still reload the firewall.
+uci del dhcp.commshub.dhcp_option; uci commit dhcp
+sed -i "s/limit rate over 32 kbytes/limit rate over 31 kbytes/" /etc/commshub/nft/sets.nft
+commshub apply >/dev/null 2>&1
+check "grep -qx firewall /var/run/commshub/reloads && grep -qx dnsmasq /var/run/commshub/reloads && ! grep -qx wifi /var/run/commshub/reloads" "a rebuild that changes the hub'"'"'s firewall file reloads the firewall (and DHCP), not Wi-Fi"
 RADIO=$(for c in network wireless; do uci export $c; done | md5sum)
 uci set commshub.main.cap_down_kbps=4096; uci set commshub.main.cap_up_kbps=4096
 uci set commshub.main.strict_down_kbps=1024; uci set commshub.main.strict_up_kbps=1024; uci commit commshub

@@ -31,7 +31,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=$((fail + 1)); }
 check() { if eval "$1" >/dev/null 2>&1; then ok "$2"; else bad "$2"; fi; }
 mkdir -p /var/lock /var/run /var/state
-opkg update >/dev/null 2>&1; opkg install curl >/dev/null 2>&1
+. /tests/openwrt/retry.sh; retry opkg update >/dev/null 2>&1; retry opkg install curl >/dev/null 2>&1
 cp -R /pkg/root/. /
 chmod 755 /usr/bin/commshub
 sh /tests/fixtures/gl-router.sh /tmp/ecm

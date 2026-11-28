@@ -21,8 +21,9 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=$((fail + 1)); }
 check() { if eval "$1" >/dev/null 2>&1; then ok "$2"; else bad "$2"; fi; }
 mkdir -p /var/lock /var/run
-opkg update >/dev/null 2>&1
-opkg remove dnsmasq >/dev/null 2>&1; opkg install dnsmasq-full bind-dig >/dev/null 2>&1 || { echo "FAIL could not install dnsmasq-full"; exit 1; }
+. /tests/openwrt/retry.sh
+retry opkg update >/dev/null 2>&1
+opkg remove dnsmasq >/dev/null 2>&1; retry opkg install dnsmasq-full bind-dig >/dev/null 2>&1 || { echo "FAIL could not install dnsmasq-full"; exit 1; }
 cp -R /pkg/root/. /
 chmod 755 /usr/bin/commshub
 sh /tests/fixtures/gl-router.sh /tmp/ecm

@@ -54,7 +54,8 @@ python3 -m http.server "$PORT" --bind 0.0.0.0 --directory "$M" >"$OUT/http.log" 
 HTTP_PID=$!
 # Keep the test's own exit status: waiting on the stopped server returns
 # 143 (its SIGTERM), which would otherwise become the script's status.
-trap 'rc=$?; kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; docker volume rm -f commshub-test-usb >/dev/null 2>&1; exit $rc' EXIT
+# shellcheck disable=SC2154 # rc is set inside the trap
+trap 'rc=$?; kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null || true; docker volume rm -f commshub-test-usb >/dev/null 2>&1 || true; exit $rc' EXIT
 docker volume rm -f commshub-test-usb >/dev/null 2>&1 || true
 
 docker run --rm --platform linux/amd64 --add-host host.docker.internal:host-gateway \

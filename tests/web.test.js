@@ -92,7 +92,7 @@ async function waitFor(fn, ms) {
 
 		await page.click('#commshub-switch');
 		await page.waitForSelector('text=Switch the hub on?', { timeout: 5000 });
-		ok(await page.isVisible('text=your home Wi-Fi drops for a few seconds'), 'LuCI: the switch warns about the Wi-Fi restart before anything happens');
+		ok(await page.isVisible('text=your home Wi-Fi is gone for about a minute'), 'LuCI: the switch warns about the Wi-Fi restart before anything happens');
 		ok(router('uci -q get commshub.main.enabled').trim() === '0', 'LuCI: nothing changes until the warning is confirmed');
 		await page.click('.modal button:has-text("Switch on")');
 		await page.waitForSelector('text="The hub is on."', { timeout: 30000 });

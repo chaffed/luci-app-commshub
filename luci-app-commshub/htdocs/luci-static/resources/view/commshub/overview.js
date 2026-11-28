@@ -25,7 +25,7 @@ return view.extend({
 		var rows = [], devices;
 		if (st.busy) {
 			rows.push(E('p', { 'class': 'commshub-state' }, [ E('strong', {}, [ st.enabled ? _('Switching on…') : _('Switching off…') ]) ]),
-				E('p', {}, [ _('Wi-Fi on the router restarts while this happens. If this page stops answering, wait a few seconds; it carries on by itself.') ]));
+				E('p', {}, [ _('Wi-Fi on the router restarts while this happens. If this page stops answering, wait a minute or two; it carries on by itself.') ]));
 		} else if (st.on) {
 			devices = st.stations != null ? st.stations : st.leases;
 			rows.push(E('p', { 'class': 'commshub-state' }, [ E('strong', {}, [ _('The hub is on.') ]) ]),
@@ -60,8 +60,8 @@ return view.extend({
 			var turnOn = !current.enabled;
 			ui.showModal(turnOn ? _('Switch the hub on?') : _('Switch the hub off?'), [
 				E('p', {}, [ turnOn
-					? _('The router adds the open network and restarts its Wi-Fi: your home Wi-Fi drops for a few seconds and devices reconnect by themselves. Hardware acceleration is paused while the hub is on.')
-					: _('The router removes the open network and restarts its Wi-Fi: your home Wi-Fi drops for a few seconds. Neighbors connected to the hub lose it.') ]),
+					? _('The router adds the open network and restarts all its Wi-Fi: your home Wi-Fi is gone for about a minute, then devices reconnect by themselves. Hardware acceleration is paused while the hub is on.')
+					: _('The router removes the open network and restarts all its Wi-Fi: your home Wi-Fi is gone for about a minute. Neighbors connected to the hub lose it.') ]),
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'cbi-button', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
 					E('button', { 'class': 'cbi-button cbi-button-action', 'click': ui.createHandlerFn(self, function() {

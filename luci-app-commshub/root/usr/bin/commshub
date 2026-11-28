@@ -248,7 +248,19 @@ commit_all() { local c; for c in $TOUCHED; do UCI commit "$c" || return 1; done;
 reload_router() {
 	[ "${COMMSHUB_NO_RELOAD:-}" = 1 ] || [ -e "$RUN_DIR/no-reload" ] && return 0
 	/etc/init.d/network reload >/dev/null 2>&1
-	command -v wifi >/dev/null 2>&1 && wifi reload >/dev/null 2>&1
+	if command -v wifi >/dev/null 2>&1; then
+		# GL's Qualcomm firmware: "wifi reload" is only a network reload,
+		# which starts new Wi-Fi interfaces but never removes deleted ones
+		# (the open network kept broadcasting after "off"), and restarting
+		# one radio ("wifi up wifi1") breaks the 5 + 6 GHz multi-link home
+		# network, whose links must come up together. A full "wifi" restarts
+		# every radio at once from the config, as GL's own panel does.
+		if uci -q show wireless | grep -q "\.type='qcawificfg80211'$"; then
+			wifi >/dev/null 2>&1
+		else
+			wifi reload >/dev/null 2>&1
+		fi
+	fi
 	/etc/init.d/firewall reload >/dev/null 2>&1
 	/etc/init.d/dnsmasq reload >/dev/null 2>&1
 	return 0
@@ -403,14 +415,21 @@ busy() {
 
 # ----------------------------------------------------------------- status
 
-# Devices on the hub's Wi-Fi now (null when it can't be counted).
+# Devices on the hub's Wi-Fi now (null when it can't be counted). GL's
+# Qualcomm driver tells iw nothing about stations (0 even on the home
+# network); its wlanconfig lists each one on a line starting with the MAC.
 stations() {
 	local b ifn n=0 any=''
-	command -v iw >/dev/null 2>&1 || return 1
 	for b in 2g 5g; do
 		ifn=$(uci -q get "wireless.commshub$b.ifname") || continue
+		if command -v wlanconfig >/dev/null 2>&1; then
+			n=$(( n + $(wlanconfig "$ifn" list sta 2>/dev/null | grep -cE '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}') ))
+		elif command -v iw >/dev/null 2>&1; then
+			n=$(( n + $(iw dev "$ifn" station dump 2>/dev/null | grep -c '^Station') ))
+		else
+			continue
+		fi
 		any=1
-		n=$(( n + $(iw dev "$ifn" station dump 2>/dev/null | grep -c '^Station') ))
 	done
 	[ -n "$any" ] && echo "$n"
 }

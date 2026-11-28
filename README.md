@@ -14,7 +14,7 @@ An OpenWrt package (`luci-app-commshub`) with pages in the GL.iNet admin panel (
 
 ## Before you switch it on
 
-- **Wi-Fi restarts** when the hub is switched on or off, and when its settings change while it is on: the home Wi-Fi drops for a few seconds and devices reconnect by themselves.
+- **Wi-Fi restarts** when the hub is switched on or off, and when its settings change while it is on: all of the router's Wi-Fi restarts together (on a GL-BE9300 the home Wi-Fi is gone for about a minute) and devices reconnect by themselves.
 - **Hardware acceleration is paused while the hub is on**, so that the router sees, counts and limits every connection. Your home network's top speed is lower until the hub is off; speed tests (ISPy, for example) show it.
 - **6 GHz is not used:** Wi-Fi rules don't allow an open network there.
 

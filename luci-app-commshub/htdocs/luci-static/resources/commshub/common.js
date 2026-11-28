@@ -21,7 +21,7 @@
 var callStatus = rpc.declare({ object: 'luci.commshub', method: 'status', expect: { '': {} } });
 var callSwitch = rpc.declare({ object: 'luci.commshub', method: 'switch', params: [ 'on' ], expect: { '': {} } });
 
-var CHANGES_WIFI = _('While the hub is on, saving this restarts Wi-Fi on the router for a few seconds.');
+var CHANGES_WIFI = _('While the hub is on, saving this restarts all Wi-Fi on the router (about a minute).');
 
 function schema() {
 	return [

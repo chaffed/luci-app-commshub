@@ -3,7 +3,7 @@
 		"description": "Grant access to Comms Hub",
 		"read": {
 			"ubus": {
-				"luci.commshub": [ "status" ]
+				"luci.commshub": [ "status", "devices" ]
 			},
 			"uci": [ "commshub" ]
 		},

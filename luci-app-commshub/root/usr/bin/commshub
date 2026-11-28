@@ -36,7 +36,7 @@
 # shellcheck shell=dash
 
 CONFIG=commshub
-VERSION=0.8.0   # the package's PKG_VERSION
+VERSION=0.9.0   # the package's PKG_VERSION
 STATE_DIR=${COMMSHUB_STATE_DIR:-/etc/commshub}
 RUN_DIR=${COMMSHUB_RUN_DIR:-/var/run/commshub}
 ECM_DIR=${COMMSHUB_ECM_DIR:-/sys/kernel/debug/ecm}
@@ -1530,6 +1530,7 @@ usage_tick() {
 	if [ "$u" -ge "$U_LU" ]; then U_UP=$(( U_UP + u - U_LU )); else U_UP=$(( U_UP + u )); fi
 	U_LD=$d; U_LU=$u
 	usage_save
+	devuse save >/dev/null
 	now_min=$(date +%M)
 	case $now_min in 00|15|30|45) usage_persist ;; esac
 	[ -s "$USAGE_DIR/today" ] || usage_persist
@@ -1571,7 +1572,7 @@ usage_json() {
 	printf '"caps":{"down":%s,"up":%s,"strict_down":%s,"strict_up":%s},"devices":[' "$CAP_DOWN" "$CAP_UP" "$STRICT_DOWN" "$STRICT_UP"
 	nft list set inet fw4 commshub_use_dl 2>/dev/null | tr ',{}' '\n' |
 		sed -n 's/^[ \t]*\([0-9.]*\) counter packets [0-9]* bytes \([0-9]*\).*/\2 \1/p' |
-		sort -rn | head -n 10 | while read -r b ip; do
+		sort_big | head -n 10 | while read -r b ip; do
 		name=$(awk -v ip="$ip" '$3 == ip { print $4 }' "$LEASES" 2>/dev/null | head -n 1)
 		[ "$name" = '*' ] && name=''
 		up=$(nft list set inet fw4 commshub_use_ul 2>/dev/null | tr ',{}' '\n' | sed -n "s/^[ \t]*$ip counter packets [0-9]* bytes \\([0-9]*\\).*/\\1/p")
@@ -1585,6 +1586,147 @@ usage_json() {
 		sep=,
 	done
 	printf ']}'
+}
+
+# ---------------------------------------------------------------- devices
+
+# Lines sorted by their first field, largest first. busybox sort -n gets
+# numbers above 2^31 wrong (510 came before 3000000000), and byte counts
+# grow past that; awk compares them as doubles. For short lists only.
+sort_big() {
+	awk '{ k[NR] = $1 + 0; l[NR] = $0 }
+		END {
+			for (i = 2; i <= NR; i++) { kk = k[i]; ll = l[i]; for (j = i - 1; j >= 1 && k[j] < kk; j--) { k[j + 1] = k[j]; l[j + 1] = l[j] } k[j + 1] = kk; l[j + 1] = ll }
+			for (i = 1; i <= NR; i++) print l[i]
+		}'
+}
+
+# Each device's bytes from the caps chain's sets (since the firewall last
+# restarted): "ip down up", one line per address.
+dev_counters() {
+	{
+		nft list set inet fw4 commshub_use_dl 2>/dev/null | tr ',{}' '\n' |
+			sed -n 's/^[ \t]*\([0-9.]*\) counter packets [0-9]* bytes \([0-9]*\).*/D \1 \2/p'
+		nft list set inet fw4 commshub_use_ul 2>/dev/null | tr ',{}' '\n' |
+			sed -n 's/^[ \t]*\([0-9.]*\) counter packets [0-9]* bytes \([0-9]*\).*/U \1 \2/p'
+	} | awk '{ k[$2] = 1; if ($1 == "D") d[$2] = $3; else u[$2] = $3 }
+		END { for (ip in k) print ip, d[ip] + 0, u[ip] + 0 }'
+}
+
+# Today's use per device, in RAM ($RUN_DIR/devuse): a "day" line, then
+# "ip down up last_down last_up" (the last counter readings, as for the
+# day's total: a firewall restart zeroes the counters and loses nothing).
+# Prints the table brought up to date with the counters now; $1=save
+# writes it back (the minute tick), else only prints it (the Devices tab).
+devuse() {
+	local today f="$RUN_DIR/devuse"
+	today=$(date +%Y-%m-%d)
+	[ -f "$f" ] || echo "day $today" > "$f"
+	dev_counters > "$f.cur.$$"
+	awk -v today="$today" -v cur="$f.cur.$$" '
+		FILENAME == cur { cd[$1] = $2; cu[$1] = $3; seen[$1] = 1; next }
+		$1 == "day" { day = $2; next }
+		{ td[$1] = $2; tu[$1] = $3; ld[$1] = $4; lu[$1] = $5; seen[$1] = 1 }
+		END {
+			print "day", today
+			for (ip in seen) {
+				if (day != today) { td[ip] = 0; tu[ip] = 0 }
+				if (ip in cd) {
+					td[ip] += (cd[ip] >= ld[ip]) ? cd[ip] - ld[ip] : cd[ip]
+					tu[ip] += (cu[ip] >= lu[ip]) ? cu[ip] - lu[ip] : cu[ip]
+					ld[ip] = cd[ip]; lu[ip] = cu[ip]
+				} else { ld[ip] = 0; lu[ip] = 0 }
+				if ((ip in cd) || td[ip] + tu[ip] > 0) printf "%s %.0f %.0f %.0f %.0f\n", ip, td[ip], tu[ip], ld[ip], lu[ip]
+			}
+		}' "$f.cur.$$" "$f" > "$f.out.$$"
+	rm -f "$f.cur.$$"
+	if [ "$1" = save ]; then cp "$f.out.$$" "$f.new" && mv "$f.new" "$f"; fi
+	cat "$f.out.$$"; rm -f "$f.out.$$"
+}
+
+# The hub's Wi-Fi devices now: "mac band signal_dbm rate_mbps seconds".
+# GL's Qualcomm driver: wlanconfig (the connected time is the column that
+# looks like h:mm:ss; empty columns shift the others after RSSI). Else iw.
+station_list() {
+	local b ifn
+	for b in 2g 5g; do
+		ifn=$(uci -q get "wireless.commshub$b.ifname") || continue
+		if command -v wlanconfig >/dev/null 2>&1; then
+			wlanconfig "$ifn" list sta 2>/dev/null | awk -v band="$b" '
+				$1 ~ /^([0-9a-fA-F][0-9a-fA-F]:){5}[0-9a-fA-F][0-9a-fA-F]$/ {
+					secs = ""
+					for (i = 7; i <= NF; i++) if ($i ~ /^[0-9]+:[0-9][0-9]:[0-9][0-9]$/) { split($i, t, ":"); secs = t[1] * 3600 + t[2] * 60 + t[3]; break }
+					r = $4; sub(/M$/, "", r)
+					print tolower($1), band, $6, r, secs
+				}'
+		elif command -v iw >/dev/null 2>&1; then
+			iw dev "$ifn" station dump 2>/dev/null | awk -v band="$b" '
+				function out() { if (mac != "") print mac, band, sig, rate, secs }
+				$1 == "Station" { out(); mac = tolower($2); sig = ""; rate = ""; secs = "" }
+				$1 == "signal:" { sig = $2 }
+				$1 == "tx" && $2 == "bitrate:" { rate = int($3) }
+				$1 == "connected" && $2 == "time:" { secs = $3 }
+				END { out() }'
+		fi
+	done
+}
+
+json_int() { case "$1" in ''|-|*[!0-9-]*|?*-*) printf null ;; *) printf '%s' "$1" ;; esac; }
+
+# The Devices tab: every device on the hub's Wi-Fi now, and every address
+# that used data today, with today's use, the raw counters (the page works
+# out the speed now from two readings and "now") and, in Emergency mode,
+# until when its Connect lasts. No MAC addresses: phones make up a new one
+# for each network, so they say little, and the page does not need them.
+do_devices() {
+	local on now sep='' f="$RUN_DIR/devices.$$" band sig rate secs ip name td tu cd cu until mode
+	load_config
+	on=0; [ "$(applied_get on)" = 1 ] && [ -n "$(applied_get hash)" ] && on=1
+	mode=$( [ "$on" = 1 ] && applied_get mode || echo "$MODE")
+	now=$(cut -d' ' -f1 /proc/uptime)
+	printf '{"on":%s,"mode":%s,"now":%s,"time":%s,"devices":[' "$(json_bool "$on")" "$(json_str "$mode")" "${now:-0}" "$(date +%s)"
+	if [ "$on" = 1 ]; then
+		mkdir -p "$RUN_DIR"
+		# Stations, each with its address: the DHCP lease, else the
+		# neighbor table. Then addresses that used data today but have left.
+		station_list > "$f.sta"
+		{ awk '{ print tolower($2), $3, $4 }' "$LEASES" 2>/dev/null
+		  ip -4 neigh show dev "$BRIDGE" 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "lladdr") print tolower($(i + 1)), $1, "*" }'
+		} > "$f.addr"
+		devuse > "$f.use"
+		dev_counters > "$f.cnt"
+		awk -v p="$PREFIX." -v sta="$f.sta" -v addr="$f.addr" -v use="$f.use" -v cnt="$f.cnt" -v auth="$(AUTH_FILE)" -v t="$(date +%s)" '
+			function v(x) { return x == "" ? "-" : x }
+			# Online devices first, then the most data today (one number
+			# first, for sort_big).
+			function row(on, ip, b, s, r, c) {
+				printf "%.0f %s %s %s %s %s %s %s %.0f %.0f %s %s %s\n", on * 1e15 + td[ip] + tu[ip], on, v(ip), v(nm[ip]), v(b), v(s), v(r), v(c), td[ip], tu[ip], v(cd[ip]), v(cu[ip]), v(au[ip])
+			}
+			BEGIN {
+				while ((getline l < addr) > 0) { split(l, a, " "); if (index(a[2], p) == 1 && !(a[1] in ipof)) { ipof[a[1]] = a[2]; if (a[3] != "*") nm[a[2]] = a[3] } }
+				while ((getline l < use) > 0) { split(l, a, " "); if (a[1] != "day") { td[a[1]] = a[2]; tu[a[1]] = a[3] } }
+				while ((getline l < cnt) > 0) { split(l, a, " "); cd[a[1]] = a[2]; cu[a[1]] = a[3] }
+				while ((getline l < auth) > 0) { split(l, a, " "); if (a[2] > t) au[a[1]] = a[2] }
+				while ((getline l < sta) > 0) {
+					split(l, a, " "); ip = ipof[a[1]]
+					if (ip != "") shown[ip] = 1
+					row(1, ip, a[2], a[3], a[4], a[5])
+				}
+				for (ip in td) if (!(ip in shown) && td[ip] + tu[ip] > 0) row(0, ip, "", "", "", "")
+			}' < /dev/null | sort_big | head -n 100 > "$f.rows"
+		while read -r _key online ip name band sig rate secs td tu cd cu until; do
+			[ "$name" = - ] && name=''; [ "$name" = '*' ] && name=''; [ "$ip" = - ] && ip=''
+			[ "$band" = - ] && band=''; [ "$sig" = - ] && sig=''; [ "$rate" = - ] && rate=''; [ "$secs" = - ] && secs=''
+			[ "$cd" = - ] && cd=''; [ "$cu" = - ] && cu=''; [ "$until" = - ] && until=''
+			printf '%s{"online":%s,"ip":%s,"name":%s,"band":%s,"signal":%s,"rate":%s,"seconds":%s,"down":%s,"up":%s,"down_total":%s,"up_total":%s,"until":%s}' \
+				"$sep" "$(json_bool "$online")" "$(json_str "$ip")" "$(json_str "$(field "$name" 40)")" "$(json_str "$band")" \
+				"$(json_int "$sig")" "$(json_num "$rate")" "$(json_num "$secs")" "$(json_num "$td")" "$(json_num "$tu")" \
+				"$(json_num "$cd")" "$(json_num "$cu")" "$(json_num "$until")"
+			sep=,
+		done < "$f.rows"
+		rm -f "$f.sta" "$f.addr" "$f.use" "$f.cnt" "$f.rows"
+	fi
+	printf ']}\n'
 }
 
 # ------------------------------------------------------ social-media windows
@@ -1940,6 +2082,7 @@ case "$1" in
 		do_apply revert
 		;;
 	status) do_status ;;
+	devices) do_devices ;;
 	page) load_config; write_page ;;
 	emergency)
 		case "$2" in on|off) do_mode "$2" ;; *) echo "usage: commshub emergency on|off" >&2; exit 2 ;; esac

@@ -57,6 +57,8 @@ r = M.switch({ on = "yes; reboot" })
 ok(r.err_code == -1 and #SPAWNED == 3, "switch refuses anything but on or off")
 r = M.get_status()
 ok(r.ok == true and SPAWNED[4] == "/usr/bin/commshub status", "get_status runs the backend's status")
+r = M.get_devices()
+ok(r.ok == true and SPAWNED[5] == "/usr/bin/commshub devices", "get_devices runs the backend's devices (a get_ name: the panel does not log its polling)")
 
 good = true
 for _, c in ipairs({ { "", true }, { "county.example.gov", true }, { "a.example.org b.example.com", true }, { "County.Example.GOV", true },

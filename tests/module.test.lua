@@ -75,6 +75,30 @@ ok(r.err_code == -1 and r2.err_code == -1 and #SPAWNED == 3, "a bad name or a ba
 r = M.set_config({ values = { mode = "emergency" } })
 ok(r.err_code == -1 and r.field == "mode", "the mode can't be changed through set_config")
 
+local infoCases = {
+    nws_zone = { { "", true }, { "ORC039", true }, { "ORZ118", true }, { "orc039", false }, { "ORC039;reboot", false }, { "ORX039", false } },
+    nws_grid = { { "", true }, { "PQR/85,39", true }, { "PQR/85,39;id", false }, { "PQ/85,39", false }, { "PQR/85", false } },
+    info_contact = { { "", true }, { "hub@example.org", true }, { "a.b+c@mail.example.co", true }, { "x@y.org) $(id", false }, { "no-at.example.org", false } },
+    incidents_box = { { "", true }, { "-124.25,43.40,-121.75,44.30", true }, { "-124.25, 43.40, -121.75, 44.30", true }, { "-121,43,-124,44", false },
+        { "-124,43,-121", false }, { "-124,43,-121,44;id", false }, { "-190,43,-121,44", false } },
+}
+for k, cases in pairs(infoCases) do
+    good = true
+    for _, c in ipairs(cases) do if M.FIELDS[k].check(c[1]) ~= c[2] then good = false; print("  " .. k .. " " .. c[1]) end end
+    ok(good, "the module checks " .. k .. " as the page and backend do")
+end
+
+SPAWNED = {}
+M.post_bulletin({ source = "County", text = "Water at the fairgrounds; bring containers" })
+M.remove_bulletin({ id = "1795878350123" }); M.refresh_info({})
+ok(SPAWNED[1] == "/usr/bin/commshub bulletin add County Water at the fairgrounds; bring containers"
+    and SPAWNED[2] == "/usr/bin/commshub bulletin remove 1795878350123" and SPAWNED[3] == "/usr/bin/commshub info refresh",
+    "bulletins and refresh run the backend with no shell (the text is one argument)")
+local bad1 = M.post_bulletin({ text = "" }); local bad2 = M.post_bulletin({ text = "a\nb" }); local bad3 = M.remove_bulletin({ id = "1;reboot" })
+local bad4 = M.post_bulletin({ text = string.rep("x", 301) })
+ok(bad1.err_code == -1 and bad2.err_code == -1 and bad3.err_code == -1 and bad4.err_code == -1 and #SPAWNED == 3,
+    "an empty, multi-line or too-long bulletin, or a bad id, runs nothing")
+
 SPAWNED = {}
 M.fetch_archive({ name = "ready.gov_en_all" }); M.remove_archive({ name = "ready.gov_en_all" }); M.install_reader({})
 ok(SPAWNED[1] == "/usr/bin/commshub library fetch ready.gov_en_all" and SPAWNED[2] == "/usr/bin/commshub library remove ready.gov_en_all"

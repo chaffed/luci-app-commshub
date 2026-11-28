@@ -99,6 +99,46 @@ M.allow_name = function(params)
     return run_json({ "allow", n:lower() }, 30)
 end
 
+--[[
+    @method-name: refresh_info
+    @method-desc: Fetch the news page's sources now (weather alerts, forecast, incidents). Returns at once.
+--]]
+M.refresh_info = function()
+    return run_json({ "info", "refresh" }, 20)
+end
+
+--[[
+    @method-name: post_bulletin
+    @method-desc: Post a bulletin on the news page and the welcome page.
+    @in string source  who it is from (optional, up to 60 bytes)
+    @in string text    up to 300 bytes
+--]]
+M.post_bulletin = function(params)
+    params = type(params) == "table" and params or {}
+    local src, text = params.source or "", params.text
+    if type(src) ~= "string" or #src > 60 or src:find("[%z\1-\31\127]") then
+        return { err_code = -1, err_msg = "invalid value", field = "source" }
+    end
+    if type(text) ~= "string" or #text < 1 or #text > 300 or text:find("[%z\1-\31\127]") then
+        return { err_code = -1, err_msg = "invalid value", field = "text" }
+    end
+    return run_json({ "bulletin", "add", src, text }, 20)
+end
+
+--[[
+    @method-name: remove_bulletin
+    @method-desc: Remove a bulletin.
+    @in string id
+--]]
+M.remove_bulletin = function(params)
+    local id = type(params) == "table" and params.id
+    if type(id) == "number" then id = string.format("%.0f", id) end
+    if type(id) ~= "string" or not id:match("^%d+$") or #id > 20 then
+        return { err_code = -1, err_msg = "invalid value", field = "id" }
+    end
+    return run_json({ "bulletin", "remove", id }, 20)
+end
+
 -- -------------------------------------------------------------- library --
 
 -- An archive's name: letters, digits and . _ - only (the backend also
@@ -168,6 +208,20 @@ local FIELDS = {
     welcome_operator = { check = line },
     welcome_note = { check = line },
     tier_mail = { check = flag },
+    nws_zone = { check = function(v) return v == "" or v:match("^%u%u[CZ]%d%d%d$") ~= nil end },
+    nws_grid = { check = function(v) return v == "" or v:match("^%u%u%u/%d%d?%d?,%d%d?%d?$") ~= nil end },
+    info_contact = { check = function(v)
+        return v == "" or (#v <= 270 and v:match("^[%w%._%%%+%-]+@[%w%.%-]+%.%a%a+$") ~= nil)
+    end },
+    incidents_box = { check = function(v)
+        if v == "" then return true end
+        local n = {}
+        for x in (v:gsub("%s", "") .. ","):gmatch("([^,]*),") do
+            if not x:match("^%-?%d+%.?%d*$") or x:match("%.$") then return false end
+            n[#n + 1] = tonumber(x)
+        end
+        return #n == 4 and n[1] >= -180 and n[3] <= 180 and n[1] < n[3] and n[2] >= -90 and n[4] <= 90 and n[2] < n[4]
+    end },
     allow_extra = { check = function(v)
         if #v > 2000 then return false end
         for d in v:gmatch("%S+") do if not domain(d:lower()) then return false end end

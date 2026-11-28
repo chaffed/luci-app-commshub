@@ -8,7 +8,7 @@
 
 case "$1" in
 	list)
-		echo '{"status":{},"switch":{"on":false},"install_reader":{},"fetch_archive":{"name":"str"},"remove_archive":{"name":"str"},"emergency":{"on":false},"allow_name":{"name":"str"}}'
+		echo '{"status":{},"switch":{"on":false},"install_reader":{},"fetch_archive":{"name":"str"},"remove_archive":{"name":"str"},"emergency":{"on":false},"allow_name":{"name":"str"},"refresh_info":{},"post_bulletin":{"source":"str","text":"str"},"remove_bulletin":{"id":"str"}}'
 		;;
 	call)
 		case "$2" in
@@ -31,6 +31,23 @@ case "$1" in
 				json_get_var name name
 				case $name in ''|*[!A-Za-z0-9.-]*) echo '{"ok":false}'; exit 0 ;; esac
 				/usr/bin/commshub allow "$name"
+				;;
+			refresh_info)
+				/usr/bin/commshub info refresh
+				;;
+			post_bulletin)
+				read -r input
+				json_load "$input"
+				json_get_var source source
+				json_get_var text text
+				/usr/bin/commshub bulletin add "$source" "$text"
+				;;
+			remove_bulletin)
+				read -r input
+				json_load "$input"
+				json_get_var id id
+				case $id in ''|*[!0-9]*) echo '{"ok":false}'; exit 0 ;; esac
+				/usr/bin/commshub bulletin remove "$id"
 				;;
 			install_reader)
 				/usr/bin/commshub library reader

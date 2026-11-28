@@ -12,6 +12,8 @@
 #   commshub status           state, as JSON
 #   commshub emergency on|off switch Emergency mode (filtered internet) on or off
 #   commshub allow NAME       add a name to those Emergency mode allows
+#   commshub info [refresh]   the information page's state; refresh fetches now
+#   commshub bulletin add SOURCE TEXT | remove ID
 #   commshub page             write the welcome page (RAM) from the settings
 #   commshub daemon           started by /etc/init.d/commshub
 #
@@ -33,7 +35,7 @@
 # shellcheck shell=dash
 
 CONFIG=commshub
-VERSION=0.4.0   # the package's PKG_VERSION
+VERSION=0.5.0   # the package's PKG_VERSION
 STATE_DIR=${COMMSHUB_STATE_DIR:-/etc/commshub}
 RUN_DIR=${COMMSHUB_RUN_DIR:-/var/run/commshub}
 ECM_DIR=${COMMSHUB_ECM_DIR:-/sys/kernel/debug/ecm}
@@ -113,6 +115,14 @@ load_config() {
 	MODE=$(uci -q get "$CONFIG.main.mode"); [ "$MODE" = emergency ] || MODE=prepared
 	TIER_MAIL=$(uci -q get "$CONFIG.main.tier_mail"); [ "$TIER_MAIL" = 0 ] || TIER_MAIL=1
 	ALLOW_EXTRA=$(uci -q get "$CONFIG.main.allow_extra" | tr -c 'A-Za-z0-9.\n-' ' ' | tr -s ' ')
+	# The information page's sources; a value that is not well formed is
+	# treated as not set.
+	NWS_ZONE=$(uci -q get "$CONFIG.main.nws_zone" | grep -E '^[A-Z]{2}[CZ][0-9]{3}$')
+	NWS_GRID=$(uci -q get "$CONFIG.main.nws_grid" | grep -E '^[A-Z]{3}/[0-9]{1,3},[0-9]{1,3}$')
+	INFO_CONTACT=$(uci -q get "$CONFIG.main.info_contact" | grep -E '^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,24}$')
+	INCIDENTS_BOX=$(uci -q get "$CONFIG.main.incidents_box" | tr -d ' ' | awk -F, '
+		NF == 4 { for (i = 1; i <= 4; i++) if ($i !~ /^-?[0-9]+(\.[0-9]+)?$/) exit
+			if ($1 >= -180 && $3 <= 180 && $1 < $3 && $2 >= -90 && $4 <= 90 && $2 < $4) print }')
 	PREFIX=$(ip_prefix "$IPADDR")
 }
 
@@ -394,17 +404,18 @@ write_portal() {
 	write_cgi connect cgi-connect
 }
 
-page_head() { # $1=title
+page_head() { # $1=title [$2=more for the head]
 	cat <<HTML
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1">${2:+
+$2}
 <title>$1</title>
 <style>
 body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;padding:20px 16px 40px;line-height:1.5;color:#1f2328;background:#fbfaf7}
 main{max-width:34em;margin:0 auto}h1{font-size:1.7em;margin:.2em 0 .1em}h2{font-size:1.15em;margin:1.6em 0 .3em}
 .lead{font-size:1.1em}.box{background:#fff;border:1px solid #e4e1da;border-radius:10px;padding:12px 16px;margin:14px 0}
-.call{border-color:#e7b4b4;background:#fff7f7}.ok{border-color:#a9d3b5;background:#f3fbf5}small{color:#666}ul{padding-left:1.2em}li{margin:.2em 0}
+.call{border-color:#e7b4b4;background:#fff7f7}.when{color:#666;font-size:.9em;margin-top:-.2em}.old{color:#a33}.ok{border-color:#a9d3b5;background:#f3fbf5}small{color:#666}ul{padding-left:1.2em}li{margin:.2em 0}
 button{font:inherit;font-size:1.15em;font-weight:600;padding:12px 28px;border:0;border-radius:10px;background:#2f6f4e;color:#fff;cursor:pointer}
 @media (prefers-color-scheme:dark){body{color:#e8e6e3;background:#17191c}.box{background:#202328;border-color:#3a3d42}.call{background:#2a1f20;border-color:#6b3b3b}.ok{background:#1d2a22;border-color:#3d6b4c}small{color:#aaa}button{background:#3f8f66}}
 </style></head><body><main>
@@ -459,6 +470,7 @@ write_page() {
 			echo '<p>There&#39;s no internet on it today, and that&#39;s on purpose: your phone keeps using its own data for everything else.</p>'
 		fi
 		[ -n "$note" ] && printf '<div class="box">%s</div>\n' "$note"
+		latest_html
 		echo '<div class="box call"><strong>Life-threatening emergency? Call 911.</strong></div>'
 		if [ "$MODE" = emergency ]; then
 			echo '<h2>After you connect</h2><ul>'
@@ -490,6 +502,20 @@ write_page() {
 		printf '<p><a href="http://%s/">Back to the hub&#39;s page</a></p>\n' "$IPADDR"
 		page_foot
 	} | put_file "$WWW/connected.html"
+	write_info_page
+}
+
+# On the welcome page: the newest bulletin and the link to the news page
+# (when it has anything to show).
+latest_html() {
+	local line ts src text
+	[ -s "$BULLETINS" ] || [ -n "$NWS_ZONE$NWS_GRID$INCIDENTS_BOX" ] || return 0
+	if [ -s "$BULLETINS" ]; then
+		line=$(tail -n 1 "$BULLETINS")
+		ts=$(echo "$line" | cut -d'|' -f2); src=$(echo "$line" | cut -d'|' -f3); text=$(echo "$line" | cut -d'|' -f4-)
+		printf '<div class="box"><small>%s%s</small><br>%s</div>\n' "$(hhmm "$ts")" "$( [ -n "$src" ] && printf ', %s' "$(html "$src")")" "$(html "$text")"
+	fi
+	printf '<p><a href="http://%s/info.html"><strong>News and alerts</strong></a>: weather alerts, the forecast, evacuations, shelters, fires and roads.</p>\n' "$IPADDR"
 }
 
 # --------------------------------------------------- hardware acceleration
@@ -707,6 +733,7 @@ do_status() {
 		"$(json_str "$( [ "$on" = 1 ] && applied_get mode || echo "$MODE")")" "$(dns_running && echo true || echo false)" \
 		"$(authorized_count)" "$(json_num "$(nft list set inet fw4 commshub_allow 2>/dev/null | grep -o 'expires' | wc -l)")" \
 		"$(refused_json)" "$(has_nftset && echo true || echo false)"
+	printf '"info":%s,' "$(info_json)"
 	printf '"library":%s,' "$(library_json)"
 	printf '"stations":%s,"leases":%s,"accel_paused":%s,"since":%s,"result_at":%s,"problem":%s}\n' \
 		"$(json_num "$( [ "$on" = 1 ] && stations)")" "$(json_num "$( [ "$on" = 1 ] && leases || echo 0)")" \
@@ -1009,6 +1036,314 @@ apply_mode() {
 	fi
 }
 
+# ------------------------------------------------------- information page
+
+# The information page (hub.lan/info.html): the operator's bulletins,
+# weather alerts and the forecast from the US National Weather Service
+# (api.weather.gov), and Oregon incidents from the public feeds behind
+# Oregon Emergency Management's Public RAPTOR map. The router fetches them
+# on a schedule, only once its clock is set, and never in a tight loop;
+# each source keeps its last good copy (compact text, in INFO_DIR) and the
+# page shows when each was last updated. Only the fields shown are
+# requested from the feeds: some also carry their editors' names, emails
+# and phone numbers, which never reach the router.
+INFO_DIR=$STATE_DIR/info
+BULLETINS=$STATE_DIR/bulletins
+NWS_BASE=${COMMSHUB_NWS_BASE:-https://api.weather.gov}
+# name|seconds between fetches
+INFO_SOURCES='alerts|1800
+forecast|21600
+incidents|1800'
+INFO_RETRY=600
+# Public RAPTOR's feeds: kind|query URL|fields (comma-separated).
+RAPTOR_LAYERS=${COMMSHUB_RAPTOR_LAYERS:-'evacuation|https://services.arcgis.com/uUvqNMGPm7axC2dD/arcgis/rest/services/Fire_Evacuation_Areas_Public/FeatureServer/0/query|OBJECTID,Fire_Name,Fire_Evacuation_Level,Evac_Area_Name,County,last_edited_date
+shelter|https://services.arcgis.com/pGfbNJoYypmNq86F/arcgis/rest/services/Shelters_Prod_EA_view/FeatureServer/0/query|ObjectID,active_site_name,active_site_address,active_city,active_site_status,active_site_pet_shelter_type
+fire|https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Incident_Locations_Current/FeatureServer/0/query|OBJECTID,IncidentName,IncidentSize,PercentContained,IncidentTypeCategory,ModifiedOnDateTime_dt
+road|https://services.arcgis.com/uUvqNMGPm7axC2dD/arcgis/rest/services/ODOT_Traffic_Incidents/FeatureServer/0/query|ObjectId,attributes_route,attributes_locationName,attributes_eventSubTypeName,attributes_comments,attributes_odotSeverityDescript,attributes_lastUpdated'}
+# Tests: the same feeds and fields from a stand-in server (BASE/KIND/query).
+if [ -n "${COMMSHUB_RAPTOR_BASE:-}" ]; then
+	RAPTOR_LAYERS=$(printf '%s\n' "$RAPTOR_LAYERS" | awk -F'|' -v b="$COMMSHUB_RAPTOR_BASE" '{ print $1 "|" b "/" $1 "/query|" $3 }')
+fi
+
+# Text from a feed, for a "|"-separated line: printable, no "|", at most
+# $2 bytes (default 300).
+field() { printf '%s' "$1" | tr '\000-\037' ' ' | tr '|' '/' | tr -s ' ' | sed 's/^ //; s/ $//' | cut -b1-"${2:-300}"; }
+# Lines in reverse order (busybox may have no tac).
+reverse() { sed -n '1!G;h;$p' "$1"; }
+
+user_agent() {
+	if [ -n "$INFO_CONTACT" ]; then
+		printf 'luci-app-commshub/%s (github.com/chaffed/luci-app-commshub; %s)' "$VERSION" "$INFO_CONTACT"
+	else
+		printf 'luci-app-commshub/%s (github.com/chaffed/luci-app-commshub)' "$VERSION"
+	fi
+}
+
+info_get() { # $1=url $2=out file
+	curl -fsS --max-time 25 --retry 1 -A "$(user_agent)" -H 'Accept: application/geo+json, application/json' -o "$2" "$1" 2>/dev/null
+}
+
+# Each source's state: "last_try last_ok reason" (reason empty when the
+# last try worked).
+info_state() {
+	read -r I_TRY I_OK I_WHY 2>/dev/null < "$INFO_DIR/$1.state" || { I_TRY=0; I_OK=0; I_WHY=''; }
+	# A damaged state file must not break the page: numbers or nothing.
+	case $I_TRY in ''|*[!0-9]*) I_TRY=0 ;; esac
+	case $I_OK in ''|*[!0-9]*) I_OK=0 ;; esac
+	case $I_WHY in *[!a-z0-9_:,]*) I_WHY=unknown ;; esac
+}
+info_mark() { # $1=source $2=ok|<reason>
+	info_state "$1"
+	if [ "$2" = ok ]; then I_OK=$(date +%s); I_WHY=''; else I_WHY=$2; fi
+	echo "$(date +%s) ${I_OK:-0} $I_WHY" > "$INFO_DIR/$1.state"
+}
+info_configured() {
+	case $1 in
+		alerts) [ -n "$NWS_ZONE" ] ;;
+		forecast) [ -n "$NWS_GRID" ] ;;
+		incidents) [ -n "$INCIDENTS_BOX" ] ;;
+	esac
+}
+
+# NWS alerts for the zone: event|severity|headline|expires|instruction
+fetch_alerts() {
+	local raw="$INFO_DIR/alerts.raw" n i
+	info_get "$NWS_BASE/alerts/active?zone=$NWS_ZONE" "$raw" || { info_mark alerts unreachable; return 1; }
+	n=$(jsonfilter -i "$raw" -e '@.features[*].properties.id' 2>/dev/null | wc -l)
+	jsonfilter -i "$raw" -e '@.type' >/dev/null 2>&1 || { info_mark alerts bad_answer; return 1; }
+	i=0
+	while [ "$i" -lt "$n" ] && [ "$i" -lt 12 ]; do
+		printf '%s|%s|%s|%s|%s\n' \
+			"$(field "$(jsonfilter -i "$raw" -e "@.features[$i].properties.event")" 80)" \
+			"$(field "$(jsonfilter -i "$raw" -e "@.features[$i].properties.severity")" 20)" \
+			"$(field "$(jsonfilter -i "$raw" -e "@.features[$i].properties.headline")" 300)" \
+			"$(field "$(jsonfilter -i "$raw" -e "@.features[$i].properties.expires")" 30)" \
+			"$(field "$(jsonfilter -i "$raw" -e "@.features[$i].properties.instruction")" 400)"
+		i=$((i + 1))
+	done > "$INFO_DIR/alerts.new"
+	mv "$INFO_DIR/alerts.new" "$INFO_DIR/alerts"
+	rm -f "${INFO_DIR:?}/alerts.raw"
+	info_mark alerts ok
+}
+
+# The NWS forecast for the grid: name|temperature|unit|short|detailed
+fetch_forecast() {
+	local raw="$INFO_DIR/forecast.raw" i
+	info_get "$NWS_BASE/gridpoints/$NWS_GRID/forecast" "$raw" || { info_mark forecast unreachable; return 1; }
+	jsonfilter -i "$raw" -e '@.properties.periods[0].name' >/dev/null 2>&1 || { info_mark forecast bad_answer; return 1; }
+	i=0
+	while [ "$i" -lt 6 ]; do
+		jsonfilter -i "$raw" -e "@.properties.periods[$i].name" >/dev/null 2>&1 || break
+		printf '%s|%s|%s|%s|%s\n' \
+			"$(field "$(jsonfilter -i "$raw" -e "@.properties.periods[$i].name")" 40)" \
+			"$(field "$(jsonfilter -i "$raw" -e "@.properties.periods[$i].temperature")" 6)" \
+			"$(field "$(jsonfilter -i "$raw" -e "@.properties.periods[$i].temperatureUnit")" 2)" \
+			"$(field "$(jsonfilter -i "$raw" -e "@.properties.periods[$i].shortForecast")" 80)" \
+			"$(field "$(jsonfilter -i "$raw" -e "@.properties.periods[$i].detailedForecast")" 300)"
+		i=$((i + 1))
+	done > "$INFO_DIR/forecast.new"
+	mv "$INFO_DIR/forecast.new" "$INFO_DIR/forecast"
+	rm -f "${INFO_DIR:?}/forecast.raw"
+	info_mark forecast ok
+}
+
+# Incidents in the box from each RAPTOR feed: kind|title|detail|updated
+fetch_incidents() {
+	local raw="$INFO_DIR/incidents.raw" kind url fields n i failed=''
+	local w s e nb
+	IFS=, read -r w s e nb <<EOF
+$INCIDENTS_BOX
+EOF
+	printf '%s\n' "$RAPTOR_LAYERS" | while IFS='|' read -r kind url fields; do
+		[ -n "$kind" ] || continue
+		if ! curl -fsS --max-time 25 -G -A "$(user_agent)" -o "$raw" "$url" \
+			--data-urlencode "geometry={\"xmin\":$w,\"ymin\":$s,\"xmax\":$e,\"ymax\":$nb,\"spatialReference\":{\"wkid\":4326}}" \
+			--data-urlencode 'geometryType=esriGeometryEnvelope' --data-urlencode 'inSR=4326' \
+			--data-urlencode 'spatialRel=esriSpatialRelIntersects' --data-urlencode 'where=1=1' \
+			--data-urlencode "outFields=$fields" --data-urlencode 'returnGeometry=false' \
+			--data-urlencode 'resultRecordCount=20' --data-urlencode 'f=json' 2>/dev/null ||
+			jsonfilter -i "$raw" -e '@.error' >/dev/null 2>&1 || ! jsonfilter -i "$raw" -e '@.features' >/dev/null 2>&1; then
+			echo "!$kind"
+			continue
+		fi
+		n=$(jsonfilter -i "$raw" -e "@.features[*].attributes.${fields%%,*}" 2>/dev/null | wc -l)
+		i=0
+		while [ "$i" -lt "$n" ]; do
+			a() { jsonfilter -i "$raw" -e "@.features[$i].attributes.$1" 2>/dev/null; }
+			case $kind in
+				evacuation) printf 'evacuation|%s|%s|%s\n' "$(field "$(a Evac_Area_Name) ($(a County))" 120)" \
+					"$(field "Level $(a Fire_Evacuation_Level): $(a Fire_Name)" 160)" "$(a last_edited_date)" ;;
+				shelter) printf 'shelter|%s|%s|\n' "$(field "$(a active_site_name)" 120)" \
+					"$(field "$(a active_site_address), $(a active_city). $(a active_site_status). Pets: $(a active_site_pet_shelter_type)" 200)" ;;
+				fire) printf 'fire|%s|%s|%s\n' "$(field "$(a IncidentName)" 120)" \
+					"$(field "$( [ "$(a IncidentTypeCategory)" = RX ] && echo 'Prescribed burn. ')$(a IncidentSize) acres$( [ -n "$(a PercentContained)" ] && echo ", $(a PercentContained)% contained")" 160)" "$(a ModifiedOnDateTime_dt)" ;;
+				road) printf 'road|%s|%s|%s\n' "$(field "$(a attributes_route) $(a attributes_locationName): $(a attributes_eventSubTypeName)" 120)" \
+					"$(field "$(a attributes_comments) ($(a attributes_odotSeverityDescript))" 200)" "$(a attributes_lastUpdated)" ;;
+			esac
+			i=$((i + 1))
+		done
+	done > "$INFO_DIR/incidents.new"
+	rm -f "${INFO_DIR:?}/incidents.raw"
+	failed=$(grep '^!' "$INFO_DIR/incidents.new" | tr -d '!' | tr '\n' ' ')
+	grep -v '^!' "$INFO_DIR/incidents.new" > "$INFO_DIR/incidents.ok"
+	if [ "$(grep -c '^!' "$INFO_DIR/incidents.new")" -eq "$(printf '%s\n' "$RAPTOR_LAYERS" | grep -c '|')" ]; then
+		rm -f "${INFO_DIR:?}/incidents.new" "${INFO_DIR:?}/incidents.ok"
+		info_mark incidents unreachable
+		return 1
+	fi
+	mv "$INFO_DIR/incidents.ok" "$INFO_DIR/incidents"
+	rm -f "${INFO_DIR:?}/incidents.new"
+	if [ -n "$failed" ]; then info_mark incidents "partial:$(echo "$failed" | sed 's/ *$//; s/ /,/g')"; else info_mark incidents ok; fi
+}
+
+# The router's clock must be right before anything is stamped with it.
+time_synced() {
+	[ -e /var/state/dnsmasqsec ] && return 0
+	local u; read -r u _ < "${COMMSHUB_UPTIME_FILE:-/proc/uptime}"; [ "${u%.*}" -ge 600 ]
+}
+
+# Fetch what is due (or everything with $1=now), then rewrite the pages.
+info_tick() {
+	local src every due now changed=''
+	time_synced || return 0
+	mkdir -p "$INFO_DIR"
+	now=$(date +%s)
+	for src in alerts forecast incidents; do
+		info_configured "$src" || continue
+		every=$(printf '%s\n' "$INFO_SOURCES" | sed -n "s/^$src|//p")
+		info_state "$src"
+		if [ -n "$I_WHY" ]; then due=$(( I_TRY + INFO_RETRY )); else due=$(( I_TRY + every )); fi
+		[ "$1" = now ] || [ "$now" -ge "$due" ] || continue
+		"fetch_$src" && changed=1
+	done
+	[ -n "$changed$1" ] && write_page
+	return 0
+}
+
+# --- bulletins: id|time|source|text, newest last, at most 20.
+do_bulletin_add() { # $1=source $2=text
+	local src text id
+	src=$(field "$1" 60); text=$(field "$2" 300)
+	[ -n "$text" ] || { echo '{"ok":false}'; return 1; }
+	time_synced || { echo '{"ok":false,"reason":"clock"}'; return 1; }
+	mkdir -p "$STATE_DIR"
+	id=$(date +%s)$(awk 'BEGIN { srand(); printf "%03d", int(rand() * 1000) }')
+	{ tail -n 19 "$BULLETINS" 2>/dev/null; printf '%s|%s|%s|%s\n' "$id" "$(date +%s)" "$src" "$text"; } > "$BULLETINS.new" && mv "$BULLETINS.new" "$BULLETINS"
+	load_config; write_page
+	printf '{"ok":true,"id":%s}\n' "$(json_str "$id")"
+}
+do_bulletin_remove() { # $1=id
+	case $1 in ''|*[!0-9]*) echo '{"ok":false}'; return 1 ;; esac
+	grep -v "^$1|" "$BULLETINS" > "$BULLETINS.new" 2>/dev/null; mv "$BULLETINS.new" "$BULLETINS" 2>/dev/null
+	load_config; write_page
+	echo '{"ok":true}'
+}
+
+# Times on the page, in the router's time zone.
+hhmm() { [ -n "$1" ] && [ "$1" -gt 0 ] 2>/dev/null && date -d "@$1" '+%a %b %d, %H:%M' 2>/dev/null; }
+ms_hhmm() { case $1 in ''|*[!0-9]*) ;; *) hhmm "$(( $1 / 1000 ))" ;; esac; }
+
+# A section's "updated" line, saying so plainly when the copy is old.
+updated_html() { # $1=source
+	local every now
+	info_state "$1"
+	every=$(printf '%s\n' "$INFO_SOURCES" | sed -n "s/^$1|//p")
+	now=$(date +%s)
+	if [ "${I_OK:-0}" -eq 0 ]; then
+		echo '<p class="when">Not fetched yet.</p>'
+	elif [ $(( now - I_OK )) -gt $(( every * 2 + 600 )) ]; then
+		printf '<p class="when old">Last updated %s. This may be out of date: the hub could not reach the source since.</p>\n' "$(hhmm "$I_OK")"
+	else
+		printf '<p class="when">Updated %s.</p>\n' "$(hhmm "$I_OK")"
+	fi
+}
+
+bulletins_html() {
+	local id ts src text
+	[ -s "$BULLETINS" ] || return 0
+	echo '<h2>From the hub</h2>'
+	reverse "$BULLETINS" | while IFS='|' read -r id ts src text; do
+		printf '<div class="box"><small>%s%s</small><br>%s</div>\n' "$(hhmm "$ts")" "$( [ -n "$src" ] && printf ', %s' "$(html "$src")")" "$(html "$text")"
+	done
+}
+
+write_info_page() {
+	local ev sev head exp instr name t u short kind title detail upd
+	{
+		page_head 'News and alerts' '<meta http-equiv="refresh" content="300">'
+		printf '<h1>News and alerts</h1>\n<p><a href="http://%s/">Back to the hub&#39;s page</a></p>\n' "$IPADDR"
+		echo '<div class="box call"><strong>Life-threatening emergency? Call 911.</strong></div>'
+		bulletins_html
+		if info_configured alerts; then
+			echo '<h2>Weather alerts</h2>'
+			updated_html alerts
+			if [ -s "$INFO_DIR/alerts" ]; then
+				while IFS='|' read -r ev sev head exp instr; do
+					printf '<div class="box%s"><strong>%s</strong>%s<br>%s' "$( case $sev in Extreme|Severe) echo ' call' ;; esac)" \
+						"$(html "$ev")" "$( [ -n "$sev" ] && printf ' <small>(%s)</small>' "$(html "$sev")")" "$(html "$head")"
+					[ -n "$instr" ] && printf '<br><small>%s</small>' "$(html "$instr")"
+					echo '</div>'
+				done < "$INFO_DIR/alerts"
+			else
+				info_state alerts
+				[ "${I_OK:-0}" -gt 0 ] && echo '<p>No weather alerts right now.</p>'
+			fi
+		fi
+		if info_configured forecast; then
+			echo '<h2>Forecast</h2>'
+			updated_html forecast
+			if [ -s "$INFO_DIR/forecast" ]; then
+				echo '<ul>'
+				while IFS='|' read -r name t u short _; do
+					printf '<li><strong>%s</strong>: %s%s</li>\n' "$(html "$name")" "$(html "$short")" "$( [ -n "$t" ] && printf ', %s&#176;%s' "$(html "$t")" "$(html "$u")")"
+				done < "$INFO_DIR/forecast"
+				echo '</ul>'
+			fi
+		fi
+		if info_configured incidents; then
+			echo '<h2>Evacuations, shelters, fires and roads</h2>'
+			updated_html incidents
+			if [ -s "$INFO_DIR/incidents" ]; then
+				for kind in evacuation shelter fire road; do
+					grep -q "^$kind|" "$INFO_DIR/incidents" || continue
+					case $kind in evacuation) t='Evacuations' ;; shelter) t='Shelters' ;; fire) t='Fires' ;; road) t='Roads' ;; esac
+					printf '<h3>%s</h3><ul>\n' "$t"
+					grep "^$kind|" "$INFO_DIR/incidents" | while IFS='|' read -r _ title detail upd; do
+						printf '<li><strong>%s</strong>: %s%s</li>\n' "$(html "$title")" "$(html "$detail")" "$( [ -n "$upd" ] && printf ' <small>(%s)</small>' "$(ms_hhmm "$upd")")"
+					done
+					echo '</ul>'
+				done
+				echo '<p><small>From the public feeds behind Oregon Emergency Management&#39;s Public RAPTOR map.</small></p>'
+			else
+				info_state incidents
+				[ "${I_OK:-0}" -gt 0 ] && echo '<p>No evacuations, open shelters, fires or road incidents listed for this area right now.</p>'
+			fi
+		fi
+		[ -n "$NWS_ZONE$NWS_GRID" ] && echo '<p><small>Weather from the US National Weather Service.</small></p>'
+		page_foot
+	} | put_file "$WWW/info.html"
+}
+
+# The info part of status: each source's state, and the bulletins.
+info_json() {
+	local src sep='' id ts s t
+	printf '{"sources":['
+	for src in alerts forecast incidents; do
+		info_state "$src"
+		printf '%s{"name":%s,"configured":%s,"last_ok":%s,"last_try":%s,"problem":%s,"items":%s}' "$sep" "$(json_str "$src")" \
+			"$(info_configured "$src" && echo true || echo false)" "$(json_num "$I_OK")" "$(json_num "$I_TRY")" "$(json_str "$I_WHY")" \
+			"$(json_num "$(grep -c . "$INFO_DIR/$src" 2>/dev/null || echo 0)")"
+		sep=,
+	done
+	printf '],"bulletins":['
+	sep=''
+	[ -s "$BULLETINS" ] && reverse "$BULLETINS" | while IFS='|' read -r id ts s t; do
+		printf '%s{"id":%s,"time":%s,"source":%s,"text":%s}' "$sep" "$(json_str "$id")" "$(json_num "$ts")" "$(json_str "$s")" "$(json_str "$t")"
+		sep=,
+	done
+	printf ']}'
+}
+
 # ------------------------------------------------------------------ library
 
 # An offline library for the open network: Kiwix's kiwix-serve reading ZIM
@@ -1242,6 +1577,9 @@ do_daemon() {
 	trap 'kill $SLEEP_PID 2>/dev/null; exit 0' INT TERM
 	while :; do
 		( do_apply '' try ) >/dev/null 2>&1
+		if grep -q '^hash=' "$STATE_DIR/applied" 2>/dev/null; then
+			( load_config; info_tick ) >/dev/null 2>&1
+		fi
 		nap 60
 	done
 }
@@ -1263,6 +1601,24 @@ case "$1" in
 		case "$2" in on|off) do_mode "$2" ;; *) echo "usage: commshub emergency on|off" >&2; exit 2 ;; esac
 		;;
 	allow) do_allow "$2" ;;
+	info)
+		load_config
+		case "$2" in
+			refresh)
+				if [ "${COMMSHUB_FOREGROUND:-}" = 1 ]; then info_tick now; echo '{"ok":true}'
+				else start-stop-daemon -S -b -x /usr/bin/commshub -- info-job; echo '{"ok":true}'; fi
+				;;
+			*) info_json; echo ;;
+		esac
+		;;
+	info-job) load_config; info_tick now ;;
+	bulletin)
+		case "$2" in
+			add) do_bulletin_add "$3" "$4" ;;
+			remove) do_bulletin_remove "$3" ;;
+			*) echo "usage: commshub bulletin add SOURCE TEXT | remove ID" >&2; exit 2 ;;
+		esac
+		;;
 	cgi-portal) cgi_portal ;;
 	cgi-connect) cgi_connect ;;
 	dns-conf) load_config; write_dns >/dev/null ;;

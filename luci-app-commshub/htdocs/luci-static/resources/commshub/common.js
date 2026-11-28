@@ -22,6 +22,9 @@ var callStatus = rpc.declare({ object: 'luci.commshub', method: 'status', expect
 var callSwitch = rpc.declare({ object: 'luci.commshub', method: 'switch', params: [ 'on' ], expect: { '': {} } });
 var callEmergency = rpc.declare({ object: 'luci.commshub', method: 'emergency', params: [ 'on' ], expect: { '': {} } });
 var callAllowName = rpc.declare({ object: 'luci.commshub', method: 'allow_name', params: [ 'name' ], expect: { '': {} } });
+var callRefreshInfo = rpc.declare({ object: 'luci.commshub', method: 'refresh_info', expect: { '': {} } });
+var callPostBulletin = rpc.declare({ object: 'luci.commshub', method: 'post_bulletin', params: [ 'source', 'text' ], expect: { '': {} } });
+var callRemoveBulletin = rpc.declare({ object: 'luci.commshub', method: 'remove_bulletin', params: [ 'id' ], expect: { '': {} } });
 var callInstallReader = rpc.declare({ object: 'luci.commshub', method: 'install_reader', expect: { '': {} } });
 var callFetchArchive = rpc.declare({ object: 'luci.commshub', method: 'fetch_archive', params: [ 'name' ], expect: { '': {} } });
 var callRemoveArchive = rpc.declare({ object: 'luci.commshub', method: 'remove_archive', params: [ 'name' ], expect: { '': {} } });
@@ -65,6 +68,14 @@ function schema() {
 		  placeholder: _('Knock at the blue door if you need a hand.'), desc: _('One short line.') },
 		{ key: 'tier_mail', type: 'flag', def: '1', label: _('Emergency mode: allow mail apps'),
 		  desc: _('Gmail, Outlook, Yahoo and iCloud mail in mail apps. Texting, Wi-Fi calling, messaging apps and official sites are always allowed.') },
+		{ key: 'nws_zone', type: 'text', kind: 'nwszone', optional: true, def: '', label: _('News page: weather alerts for'),
+		  placeholder: 'ORC039', desc: _('A US National Weather Service county or zone code; ORC039 is Lane County, Oregon (codes are listed at alerts.weather.gov). Leave empty to leave alerts out.') },
+		{ key: 'nws_grid', type: 'text', kind: 'nwsgrid', optional: true, def: '', label: _('News page: forecast for'),
+		  placeholder: 'PQR/85,39', desc: _('A National Weather Service grid point (office/x,y, from api.weather.gov/points/LAT,LON); PQR/85,39 is Eugene. Leave empty to leave the forecast out.') },
+		{ key: 'info_contact', type: 'text', kind: 'email', optional: true, def: '', label: _('Contact for the weather service'),
+		  placeholder: 'you@example.com', desc: _('Optional. The National Weather Service asks apps to say who they are; this is sent only to api.weather.gov, so they can reach you if the hub misbehaves.') },
+		{ key: 'incidents_box', type: 'text', kind: 'bbox', optional: true, def: '', label: _('News page: Oregon incidents in'),
+		  placeholder: '-124.25,43.40,-121.75,44.30', desc: _('West,south,east,north in degrees, for evacuations, shelters, fires and road incidents from the public feeds behind Oregon Emergency Management\'s Public RAPTOR map. The example covers Lane County. Leave empty to leave them out.') },
 		{ key: 'allow_extra', type: 'text', kind: 'domains', optional: true, def: '', label: _('Emergency mode: also allow'),
 		  placeholder: _('county.example.gov utility.example.com'), desc: _('More names, separated by spaces (each also allows its subdomains). The Overview lists names phones asked for that were refused, with a button to allow each.') }
 	];
@@ -89,6 +100,16 @@ var KINDS = {
 		if (unescape(encodeURIComponent(v)).length > 2000) return _('Too long.');
 		var bad = v.trim().split(/\s+/).filter(function(d) { return d && !DOMAIN.test(d.toLowerCase()); });
 		return bad.length ? _('Not a name: %s').format(bad.join(' ')) : true;
+	},
+	nwszone: function(v) { return /^[A-Z]{2}[CZ][0-9]{3}$/.test(v) ? true : _('A code like ORC039 (state, C or Z, three digits).'); },
+	nwsgrid: function(v) { return /^[A-Z]{3}\/[0-9]{1,3},[0-9]{1,3}$/.test(v) ? true : _('Like PQR/85,39 (office/x,y).'); },
+	email: function(v) { return /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,180}\.[A-Za-z]{2,24}$/.test(v) ? true : _('An email address.'); },
+	bbox: function(v) {
+		var n = v.replace(/\s/g, '').split(',');
+		var msg = _('Four numbers: west,south,east,north (west < east, south < north).');
+		if (n.length !== 4 || !n.every(function(x) { return /^-?[0-9]+(\.[0-9]+)?$/.test(x); })) return msg;
+		n = n.map(Number);
+		return n[0] >= -180 && n[2] <= 180 && n[0] < n[2] && n[1] >= -90 && n[3] <= 90 && n[1] < n[3] ? true : msg;
 	},
 	ipaddr: function(v) {
 		var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v);
@@ -143,6 +164,9 @@ return baseclass.extend({
 	callEmergency: callEmergency,
 	callAllowName: callAllowName,
 	isDomain: function(d) { return DOMAIN.test(String(d || '')); },
+	callRefreshInfo: callRefreshInfo,
+	callPostBulletin: callPostBulletin,
+	callRemoveBulletin: callRemoveBulletin,
 	callInstallReader: callInstallReader,
 	callFetchArchive: callFetchArchive,
 	callRemoveArchive: callRemoveArchive,

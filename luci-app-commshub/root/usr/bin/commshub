@@ -1234,7 +1234,10 @@ do_bulletin_add() { # $1=source $2=text
 	[ -n "$text" ] || { echo '{"ok":false}'; return 1; }
 	time_synced || { echo '{"ok":false,"reason":"clock"}'; return 1; }
 	mkdir -p "$STATE_DIR"
-	id=$(date +%s)$(awk 'BEGIN { srand(); printf "%03d", int(rand() * 1000) }')
+	# The time and a counter: two bulletins in one second get different ids
+	# (awk's srand() is seeded from the second, so it would repeat).
+	id=$(( $(date +%s) * 1000 ))
+	while grep -q "^$id|" "$BULLETINS" 2>/dev/null; do id=$((id + 1)); done
 	{ tail -n 19 "$BULLETINS" 2>/dev/null; printf '%s|%s|%s|%s\n' "$id" "$(date +%s)" "$src" "$text"; } > "$BULLETINS.new" && mv "$BULLETINS.new" "$BULLETINS"
 	load_config; write_page
 	printf '{"ok":true,"id":%s}\n' "$(json_str "$id")"

@@ -105,6 +105,7 @@ check "grep -q \"County</small><br>Water at the &lt;b&gt;fairgrounds&lt;/b&gt; u
 check "grep -q \"Water at the &lt;b&gt;fairgrounds\" \$W" "the newest bulletin is on the welcome page too"
 ID=$(st @.info.bulletins[0].id)
 commshub bulletin add "" "Second notice" >/dev/null
+check "[ \"\$(commshub status | jsonfilter -e \"@.info.bulletins[*].id\" | sort -u | wc -l)\" = 2 ]" "two bulletins in the same second get different ids"
 check "[ \"\$(st @.info.bulletins[0].text)\" = \"Second notice\" ] && grep -q \"Second notice\" \$W" "newest first"
 commshub bulletin remove "$ID" >/dev/null
 check "! grep -q fairgrounds \$I && grep -q \"Second notice\" \$I" "a bulletin can be removed"

@@ -77,6 +77,7 @@ ok(r.err_code == -1 and r.field == "mode", "the mode can't be changed through se
 
 local numCases = {
     cap_down_kbps = { { "256", true }, { "16", true }, { "15", false }, { "100001", false }, { "0256", false }, { "1;reboot", false }, { "", false } },
+    social_minutes = { { "30", true }, { "5", true }, { "180", true }, { "4", false }, { "181", false }, { "030", false }, { "", false } },
     budget_mb = { { "3000", true }, { "0", true }, { "1000000", true }, { "1000001", false }, { "-5", false }, { "00", false }, { "", false } },
 }
 for k, cases in pairs(numCases) do
@@ -87,6 +88,12 @@ end
 SPAWNED = {}
 M.lift_strict({})
 ok(SPAWNED[1] == "/usr/bin/commshub budget lift", "lifting strict caps runs the backend, with no shell")
+SPAWNED = {}
+M.social({ open = true, minutes = 20 }); M.social({ open = true }); M.social({ open = false })
+ok(SPAWNED[1] == "/usr/bin/commshub social open 20" and SPAWNED[2] == "/usr/bin/commshub social open " and SPAWNED[3] == "/usr/bin/commshub social close",
+    "social windows open (with or without a length) and close through the backend, with no shell")
+local s1 = M.social({ open = true, minutes = 2 }); local s2 = M.social({ open = true, minutes = "5;reboot" }); local s3 = M.social({ open = "maybe" })
+ok(s1.err_code == -1 and s2.err_code == -1 and s3.err_code == -1 and #SPAWNED == 3, "a bad length or a bad switch value runs nothing")
 
 local infoCases = {
     nws_zone = { { "", true }, { "ORC039", true }, { "ORZ118", true }, { "orc039", false }, { "ORC039;reboot", false }, { "ORX039", false } },

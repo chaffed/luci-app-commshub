@@ -175,6 +175,17 @@ async function waitFor(fn, ms) {
 		ok(await waitFor(function() { return router('uci -q get commshub.main.allow_extra || true').trim() === 'example-county.gov'; }, 15000),
 			'LuCI: Allow adds a refused name to the extra allowed names');
 
+		/* A social-media window, from the Emergency Overview. */
+		await page.waitForSelector('#commshub-social-section >> text=Open for 30 minutes', { timeout: 15000 });
+		await page.click('#commshub-social');
+		await page.waitForSelector('#commshub-social-section >> text=are open until', { timeout: 15000 });
+		ok(/"social":\{"open":true/.test(router('commshub status')) && await waitFor(async function() {
+			return (await fetchRaw(HUB + '/', '192.168.20.1')).body.indexOf('Facebook, Messenger and X are open until') >= 0;
+		}, 15000), 'LuCI: a social window opens, and the welcome page says until when');
+		await page.click('#commshub-social');
+		await page.waitForSelector('#commshub-social-section >> text=Open for 30 minutes', { timeout: 15000 });
+		ok(/"social":\{"open":false/.test(router('commshub status')), 'LuCI: Close now closes it');
+
 		/* Data: today's use and the caps. */
 		var dataText = await page.textContent('#commshub-data');
 		ok(/Today: .* of 3\.0 GB \(0%\)/.test(dataText) && /up to 256 kbit\/s down and 128 kbit\/s up/.test(dataText), 'LuCI Overview: today\'s data against the budget, and the caps');

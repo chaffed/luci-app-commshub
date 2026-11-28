@@ -100,6 +100,28 @@ M.allow_name = function(params)
 end
 
 --[[
+    @method-name: social
+    @method-desc: Open a social-media window (Emergency mode; refused once half the day's budget is used) or close it now.
+    @in bool open
+    @in number minutes  5 to 180 (default: the setting)
+--]]
+M.social = function(params)
+    params = type(params) == "table" and params or {}
+    local open = params.open
+    if open ~= true and open ~= false and open ~= 1 and open ~= 0 and open ~= "1" and open ~= "0" then
+        return { err_code = -1, err_msg = "say open or close", field = "open" }
+    end
+    if open == true or open == 1 or open == "1" then
+        local m = tonumber(params.minutes)
+        if params.minutes ~= nil and (not m or m ~= math.floor(m) or m < 5 or m > 180) then
+            return { err_code = -1, err_msg = "invalid value", field = "minutes" }
+        end
+        return run_json({ "social", "open", m and string.format("%.0f", m) or "" }, 20)
+    end
+    return run_json({ "social", "close" }, 20)
+end
+
+--[[
     @method-name: lift_strict
     @method-desc: Lift the strict speed caps for the rest of today (they apply when the day's data budget is used up).
 --]]
@@ -230,6 +252,8 @@ local FIELDS = {
     strict_down_kbps = { check = whole(16, 100000) },
     strict_up_kbps = { check = whole(16, 100000) },
     budget_mb = { check = whole(0, 1000000) },
+    social_minutes = { check = whole(5, 180) },
+    social_kbps = { check = whole(16, 100000) },
     nws_zone = { check = function(v) return v == "" or v:match("^%u%u[CZ]%d%d%d$") ~= nil end },
     nws_grid = { check = function(v) return v == "" or v:match("^%u%u%u/%d%d?%d?,%d%d?%d?$") ~= nil end },
     info_contact = { check = function(v)

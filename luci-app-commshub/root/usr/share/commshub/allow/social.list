@@ -1,0 +1,16 @@
+# Comms Hub, Emergency mode: the social tier, open only in timed windows
+# the operator opens (and capped tighter). One name per line; each also
+# allows its subdomains. Separate video hosts are in social-block.list.
+
+# Facebook and Messenger
+facebook.com
+facebook.net
+fbcdn.net
+fbsbx.com
+fb.com
+messenger.com
+# X (Twitter)
+x.com
+twitter.com
+twimg.com
+t.co

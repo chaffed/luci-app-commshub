@@ -1,0 +1,5 @@
+# Comms Hub: video hosts inside the social tier that stay blocked while a
+# social window is open (more specific than the tier's names, so they win).
+# Facebook serves video from the same domain as pictures (fbcdn.net), so
+# only the tighter social cap keeps its video from loading.
+video.twimg.com
